@@ -36,6 +36,15 @@ jobs:
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $nowUtc = [DateTime]::UtcNow
 
+          $curlCmd = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+          if (-not $curlCmd) {
+              $curlCmd = Get-Command "curl" -ErrorAction SilentlyContinue
+          }
+          if (-not $curlCmd) {
+              throw "Neither curl.exe nor curl was found in PATH."
+          }
+          $curlBin = $curlCmd.Source
+
           function Log([string]$msg) {
               $ts = [DateTime]::UtcNow.ToString("HH:mm:ss")
               Write-Host "[$ts UTC] (+$([int]$sw.Elapsed.TotalSeconds)s) $msg"
@@ -71,7 +80,7 @@ jobs:
                   "-o", $outFile,
                   $url
               )
-              & curl.exe @dlArgs 2>&1 | Out-Null
+              & $curlBin @dlArgs 2>&1 | Out-Null
               if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outFile)) {
                   if (Test-Path $outFile) { Remove-Item $outFile -Force -ErrorAction SilentlyContinue }
                   return $false
