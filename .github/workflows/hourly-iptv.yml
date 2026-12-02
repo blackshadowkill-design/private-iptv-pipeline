@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 */12 * * *"
   workflow_dispatch:
+    inputs:
+      record_stream_url:
+        description: "Optional stream URL for bounded clip recording (leave blank to skip)"
+        required: false
+        default: ""
 
 concurrency:
   group: iptv-sync-${{ github.ref }}
@@ -336,7 +341,7 @@ jobs:
       - name: Record bounded clip and upload straight to Google Drive via rclone OAuth
         shell: pwsh
         env:
-          RECORD_STREAM_URL: ""
+          RECORD_STREAM_URL: ${{ inputs.record_stream_url || secrets.RECORD_STREAM_URL }}
           RCLONE_CONF_B64: ${{ secrets.GDRIVE_RCLONE_B64 }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: |
