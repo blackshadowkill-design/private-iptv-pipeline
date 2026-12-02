@@ -32,17 +32,13 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $maxBuildSeconds = 390
+          $maxBuildSeconds = 360
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $nowUtc = [DateTime]::UtcNow
 
           $curlCmd = Get-Command "curl.exe" -ErrorAction SilentlyContinue
-          if (-not $curlCmd) {
-              $curlCmd = Get-Command "curl" -ErrorAction SilentlyContinue
-          }
-          if (-not $curlCmd) {
-              throw "Neither curl.exe nor curl was found in PATH."
-          }
+          if (-not $curlCmd) { $curlCmd = Get-Command "curl" -ErrorAction SilentlyContinue }
+          if (-not $curlCmd) { throw "Neither curl.exe nor curl was found in PATH." }
           $curlBin = $curlCmd.Source
 
           function Log([string]$msg) {
@@ -134,12 +130,8 @@ jobs:
 
           $origPlHash = Get-FileSha256 "merged_playlist.m3u"
           $origEpgHash = Get-FileSha256 "merged_epg.xml"
-          if (Test-FileHasContent "merged_epg.xml") {
-              Copy-Item -Path "merged_epg.xml" -Destination "/tmp/local_prev_epg.xml" -Force
-          }
-          if (Test-FileHasContent "merged_playlist.m3u") {
-              Copy-Item -Path "merged_playlist.m3u" -Destination "/tmp/local_prev_pl.m3u" -Force
-          }
+          if (Test-FileHasContent "merged_epg.xml") { Copy-Item -Path "merged_epg.xml" -Destination "/tmp/local_prev_epg.xml" -Force }
+          if (Test-FileHasContent "merged_playlist.m3u") { Copy-Item -Path "merged_playlist.m3u" -Destination "/tmp/local_prev_pl.m3u" -Force }
 
           Log "Phase 1: Streaming and deduplicating M3U sources (budget: ${maxBuildSeconds}s)"
           $plList = @($env:PL_URLS -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -155,14 +147,8 @@ jobs:
               $m3uWriter.WriteLine("#EXTM3U")
               foreach ($u in $plList) {
                   $plIndex++
-                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 120)) {
-                      Log "Playlist time guard reached; moving to EPG phase."
-                      break
-                  }
-                  if ($totalStreams -ge $maxPlaylistEntries) {
-                      Log "Playlist stream cap ($maxPlaylistEntries) reached; moving to EPG phase."
-                      break
-                  }
+                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 110)) { break }
+                  if ($totalStreams -ge $maxPlaylistEntries) { break }
 
                   $tmpPl = "/tmp/pl_$plIndex.m3u"
                   if (-not (Download-Bounded -url $u -outFile $tmpPl -connectSec 6 -maxSec 14 -maxBytes 25000000)) {
@@ -175,9 +161,7 @@ jobs:
                   $sr = New-Object System.IO.StreamReader($tmpPl, [System.Text.Encoding]::UTF8, $true, 65536)
                   try {
                       while (($rawLine = $sr.ReadLine()) -ne $null) {
-                          if (($added % 2000 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 110))) {
-                              break
-                          }
+                          if (($added % 2000 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 100))) { break }
                           $line = $rawLine.Trim()
                           if ([string]::IsNullOrWhiteSpace($line)) { continue }
                           if ($line.StartsWith("#EXTINF:", [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -216,20 +200,14 @@ jobs:
 
           if ($totalStreams -gt 0 -and (Test-FileHasContent $tmpPlOut)) {
               Move-Item -Path $tmpPlOut -Destination "merged_playlist.m3u" -Force
-              Log "Updated merged_playlist.m3u ($totalStreams deduplicated streams)"
           } else {
               if (Test-Path $tmpPlOut) { Remove-Item $tmpPlOut -Force -ErrorAction SilentlyContinue }
               if (Test-FileHasContent "/tmp/local_prev_pl.m3u") {
                   Copy-Item -Path "/tmp/local_prev_pl.m3u" -Destination "merged_playlist.m3u" -Force
-                  Log "Failover: kept local previous merged_playlist.m3u"
               } elseif (Download-Bounded -url $env:FALLBACK_PL_URL -outFile "/tmp/fb_pl.m3u" -connectSec 6 -maxSec 12 -maxBytes 25000000) {
                   Move-Item -Path "/tmp/fb_pl.m3u" -Destination "merged_playlist.m3u" -Force
-                  Log "Failover: restored merged_playlist.m3u from raw repo fallback"
               } elseif (-not (Test-FileHasContent "merged_playlist.m3u")) {
                   [System.IO.File]::WriteAllText("merged_playlist.m3u", "#EXTM3U`n", $utf8NoBom)
-                  Log "Failover: wrote minimal #EXTM3U header"
-              } else {
-                  Log "Failover: preserved existing workspace merged_playlist.m3u"
               }
           }
 
@@ -258,14 +236,8 @@ jobs:
           try {
               foreach ($eu in $epgList) {
                   $epgIdx++
-                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 25)) {
-                      Log "EPG time guard reached; finalizing EPG."
-                      break
-                  }
-                  if ($progCount -ge $maxProgrammeBlocks) {
-                      Log "EPG programme cap ($maxProgrammeBlocks) reached; finalizing EPG."
-                      break
-                  }
+                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 20)) { break }
+                  if ($progCount -ge $maxProgrammeBlocks) { break }
 
                   $dlPath = "/tmp/epg_dl_$epgIdx"
                   if (-not (Download-Bounded -url $eu -outFile $dlPath -connectSec 8 -maxSec 20 -maxBytes 60000000)) {
@@ -283,9 +255,7 @@ jobs:
                   try {
                       while ($xmlReader.Read()) {
                           if ($progCount -ge $maxProgrammeBlocks) { break }
-                          if (($addedProg % 500 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 20))) {
-                              break
-                          }
+                          if (($addedProg % 500 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 15))) { break }
                           if ($xmlReader.NodeType -eq [System.Xml.XmlNodeType]::Element) {
                               if ($xmlReader.Name -eq "channel") {
                                   $chId = $xmlReader.GetAttribute("id")
@@ -315,7 +285,6 @@ jobs:
                           }
                       }
                   } catch {
-                      # Ignore malformed XML nodes on large/partial feeds
                   } finally {
                       $xmlReader.Dispose()
                       $srEpg.Dispose()
@@ -337,43 +306,22 @@ jobs:
               try {
                   $finalEpgWriter.WriteLine('<?xml version="1.0" encoding="UTF-8"?>')
                   $finalEpgWriter.WriteLine('<tv generator-info-name="PS-IPTV-Pipeline">')
-
                   if (Test-FileHasContent $tmpChannelsOut) {
                       $srCh = New-Object System.IO.StreamReader($tmpChannelsOut, [System.Text.Encoding]::UTF8, $true, 65536)
-                      try {
-                          while (($cLine = $srCh.ReadLine()) -ne $null) {
-                              if (-not [string]::IsNullOrWhiteSpace($cLine)) { $finalEpgWriter.WriteLine($cLine) }
-                          }
-                      } finally { $srCh.Dispose() }
+                      try { while (($cLine = $srCh.ReadLine()) -ne $null) { if (-not [string]::IsNullOrWhiteSpace($cLine)) { $finalEpgWriter.WriteLine($cLine) } } } finally { $srCh.Dispose() }
                   }
-
                   $srPr = New-Object System.IO.StreamReader($tmpProgrammesOut, [System.Text.Encoding]::UTF8, $true, 65536)
-                  try {
-                      while (($pLine = $srPr.ReadLine()) -ne $null) {
-                          if (-not [string]::IsNullOrWhiteSpace($pLine)) { $finalEpgWriter.WriteLine($pLine) }
-                      }
-                  } finally { $srPr.Dispose() }
-
+                  try { while (($pLine = $srPr.ReadLine()) -ne $null) { if (-not [string]::IsNullOrWhiteSpace($pLine)) { $finalEpgWriter.WriteLine($pLine) } } } finally { $srPr.Dispose() }
                   $finalEpgWriter.WriteLine('</tv>')
-              } finally {
-                  $finalEpgWriter.Dispose()
-              }
-
+              } finally { $finalEpgWriter.Dispose() }
               Move-Item -Path $tmpEpgOut -Destination "merged_epg.xml" -Force
-              Log "Updated merged_epg.xml ($channelCount channels, $progCount active unique programmes, $expiredSkipped expired dropped)"
           } else {
               if (Test-FileHasContent "/tmp/local_prev_epg.xml") {
                   Copy-Item -Path "/tmp/local_prev_epg.xml" -Destination "merged_epg.xml" -Force
-                  Log "Failover: kept local previous merged_epg.xml"
               } elseif (Download-Bounded -url $env:FALLBACK_EPG_URL -outFile "/tmp/fb_epg.xml" -connectSec 6 -maxSec 12 -maxBytes 50000000) {
                   Move-Item -Path "/tmp/fb_epg.xml" -Destination "merged_epg.xml" -Force
-                  Log "Failover: restored merged_epg.xml from raw repo fallback"
               } elseif (-not (Test-FileHasContent "merged_epg.xml")) {
-                  $minEpg = "<?xml version=`"1.0`" encoding=`"UTF-8`"?>`n<tv generator-info-name=`"PS-IPTV-Pipeline`"></tv>`n"
-                  [System.IO.File]::WriteAllText("merged_epg.xml", $minEpg, $utf8NoBom)
-                  Log "Failover: wrote minimal valid merged_epg.xml"
-              } else {
-                  Log "Failover: preserved existing workspace merged_epg.xml"
+                  [System.IO.File]::WriteAllText("merged_epg.xml", "<?xml version=`"1.0`" encoding=`"UTF-8`"?>`n<tv generator-info-name=`"PS-IPTV-Pipeline`"></tv>`n", $utf8NoBom)
               }
           }
 
@@ -384,6 +332,63 @@ jobs:
           $newPlHash = Get-FileSha256 "merged_playlist.m3u"
           $newEpgHash = Get-FileSha256 "merged_epg.xml"
           Log "Hashes -> M3U changed: $($origPlHash -ne $newPlHash) | EPG changed: $($origEpgHash -ne $newEpgHash) | Elapsed: $([math]::Round($sw.Elapsed.TotalSeconds, 1))s"
+
+      - name: Record bounded clip and upload straight to Google Drive via rclone OAuth
+        shell: pwsh
+        env:
+          RECORD_STREAM_URL: ""
+          RCLONE_CONF_B64: ${{ secrets.GDRIVE_RCLONE_B64 }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:RECORD_STREAM_URL) -or [string]::IsNullOrWhiteSpace($env:RCLONE_CONF_B64) -or [string]::IsNullOrWhiteSpace($env:GDRIVE_FOLDER_ID)) {
+              Write-Host "Recording or Google Drive secrets not configured; skipping clip upload."
+              exit 0
+          }
+
+          $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
+          $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
+          if (-not $ffmpegCmd -or -not $rcloneCmd) {
+              $aptCmd = Get-Command "apt-get" -ErrorAction SilentlyContinue
+              if ($aptCmd) {
+                  & sudo apt-get update -qq 2>&1 | Out-Null
+                  & sudo apt-get install -y -qq ffmpeg rclone 2>&1 | Out-Null
+              }
+              $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
+              $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
+          }
+          if (-not $ffmpegCmd -or -not $rcloneCmd) {
+              throw "ffmpeg or rclone could not be resolved on runner."
+          }
+
+          $confDir = Join-Path $env:HOME ".config/rclone"
+          $confPath = Join-Path $confDir "rclone.conf"
+          $recDir = "/tmp/rec"
+          New-Item -ItemType Directory -Path $confDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $recDir -Force | Out-Null
+
+          try {
+              $confBytes = [System.Convert]::FromBase64String($env:RCLONE_CONF_B64.Trim())
+              [System.IO.File]::WriteAllBytes($confPath, $confBytes)
+
+              $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd_HHmmssZ")
+              $outClip = Join-Path $recDir "clip_${stamp}.mp4"
+
+              & $ffmpegCmd.Source -nostdin -y -rw_timeout 10000000 -i $env:RECORD_STREAM_URL -t 30 -c copy $outClip 2>&1 | Out-Null
+              if ((Test-Path $outClip) -and ((Get-Item $outClip).Length -gt 0)) {
+                  & $rcloneCmd.Source copy $outClip "gdrive:" --drive-root-folder-id $env:GDRIVE_FOLDER_ID --transfers 1 --retries 1 2>&1 | Out-Null
+                  if ($LASTEXITCODE -eq 0) {
+                      Write-Host "Uploaded bounded clip $outClip to Google Drive folder $($env:GDRIVE_FOLDER_ID)."
+                  } else {
+                      Write-Warning "rclone upload returned exit code $LASTEXITCODE."
+                  }
+              } else {
+                  Write-Host "Stream did not yield video within bounded window; skipping upload."
+              }
+          } finally {
+              if (Test-Path $recDir) { Remove-Item $recDir -Recurse -Force -ErrorAction SilentlyContinue }
+              if (Test-Path $confPath) { Remove-Item $confPath -Force -ErrorAction SilentlyContinue }
+          }
 
       - name: Commit only when changed and compact git history at 70 MB
         shell: pwsh
