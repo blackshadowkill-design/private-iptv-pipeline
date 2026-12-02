@@ -6,13 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       record_stream_url:
-        description: "Optional stream URL for bounded clip recording (leave blank to skip)"
+        description: "Direct stream URL for bounded clip recording (leave blank to skip)"
         required: false
         default: ""
+      duration_seconds:
+        description: "Recording duration in seconds per run (e.g. 600 for 10m)"
+        required: false
+        default: "600"
 
 concurrency:
   group: iptv-sync-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -20,7 +24,7 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,7 +41,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $maxBuildSeconds = 360
+          $maxBuildSeconds = 180
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           $nowUtc = [DateTime]::UtcNow
 
@@ -152,7 +156,7 @@ jobs:
               $m3uWriter.WriteLine("#EXTM3U")
               foreach ($u in $plList) {
                   $plIndex++
-                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 110)) { break }
+                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 60)) { break }
                   if ($totalStreams -ge $maxPlaylistEntries) { break }
 
                   $tmpPl = "/tmp/pl_$plIndex.m3u"
@@ -166,7 +170,7 @@ jobs:
                   $sr = New-Object System.IO.StreamReader($tmpPl, [System.Text.Encoding]::UTF8, $true, 65536)
                   try {
                       while (($rawLine = $sr.ReadLine()) -ne $null) {
-                          if (($added % 2000 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 100))) { break }
+                          if (($added % 2000 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 50))) { break }
                           $line = $rawLine.Trim()
                           if ([string]::IsNullOrWhiteSpace($line)) { continue }
                           if ($line.StartsWith("#EXTINF:", [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -241,7 +245,7 @@ jobs:
           try {
               foreach ($eu in $epgList) {
                   $epgIdx++
-                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 20)) { break }
+                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 15)) { break }
                   if ($progCount -ge $maxProgrammeBlocks) { break }
 
                   $dlPath = "/tmp/epg_dl_$epgIdx"
@@ -260,7 +264,7 @@ jobs:
                   try {
                       while ($xmlReader.Read()) {
                           if ($progCount -ge $maxProgrammeBlocks) { break }
-                          if (($addedProg % 500 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 15))) { break }
+                          if (($addedProg % 500 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 10))) { break }
                           if ($xmlReader.NodeType -eq [System.Xml.XmlNodeType]::Element) {
                               if ($xmlReader.Name -eq "channel") {
                                   $chId = $xmlReader.GetAttribute("id")
@@ -342,6 +346,7 @@ jobs:
         shell: pwsh
         env:
           RECORD_STREAM_URL: ${{ inputs.record_stream_url || secrets.RECORD_STREAM_URL }}
+          RECORD_DURATION_SEC: ${{ inputs.duration_seconds || '600' }}
           RCLONE_CONF_B64: ${{ secrets.GDRIVE_RCLONE_B64 }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: |
@@ -350,6 +355,11 @@ jobs:
               Write-Host "Recording or Google Drive secrets not configured; skipping clip upload."
               exit 0
           }
+
+          $durSec = 600
+          [int]::TryParse($env:RECORD_DURATION_SEC, [ref]$durSec) | Out-Null
+          if ($durSec -lt 5) { $durSec = 5 }
+          if ($durSec -gt 900) { $durSec = 900 }
 
           $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
           $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
@@ -379,16 +389,16 @@ jobs:
               $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd_HHmmssZ")
               $outClip = Join-Path $recDir "clip_${stamp}.mp4"
 
-              & $ffmpegCmd.Source -nostdin -y -rw_timeout 10000000 -i $env:RECORD_STREAM_URL -t 30 -c copy $outClip 2>&1 | Out-Null
+              & $ffmpegCmd.Source -nostdin -y -rw_timeout 10000000 -i $env:RECORD_STREAM_URL -t $durSec -c copy $outClip 2>&1 | Out-Null
               if ((Test-Path $outClip) -and ((Get-Item $outClip).Length -gt 0)) {
                   & $rcloneCmd.Source copy $outClip "gdrive:" --drive-root-folder-id $env:GDRIVE_FOLDER_ID --transfers 1 --retries 1 2>&1 | Out-Null
                   if ($LASTEXITCODE -eq 0) {
-                      Write-Host "Uploaded bounded clip $outClip to Google Drive folder $($env:GDRIVE_FOLDER_ID)."
+                      Write-Host "Uploaded bounded clip $outClip (${durSec}s) to Google Drive folder $($env:GDRIVE_FOLDER_ID)."
                   } else {
-                      Write-Warning "rclone upload returned exit code $LASTEXITCODE."
+                      throw "rclone upload failed with exit code $LASTEXITCODE."
                   }
               } else {
-                  Write-Host "Stream did not yield video within bounded window; skipping upload."
+                  throw "Stream did not yield video within ${durSec}s window."
               }
           } finally {
               if (Test-Path $recDir) { Remove-Item $recDir -Recurse -Force -ErrorAction SilentlyContinue }
