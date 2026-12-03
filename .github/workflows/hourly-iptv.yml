@@ -333,6 +333,7 @@ jobs:
           $xmlWriterSettings.OmitXmlDeclaration = $true
           $xmlWriterSettings.Indent = $true
           $xmlWriterSettings.Encoding = $utf8NoBom
+          $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
           $prWriter = [System.Xml.XmlWriter]::Create($tmpProgrammesOut, $xmlWriterSettings)
 
           $seenChannels = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
