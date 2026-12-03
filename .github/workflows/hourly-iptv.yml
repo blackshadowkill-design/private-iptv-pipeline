@@ -726,7 +726,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          $maxSingleFileBytes = 45MB
+          $maxSingleFileBytes = 90MB
           $srcPl = "/tmp/build_out/merged_playlist.m3u"
           $srcEpg = "/tmp/build_out/merged_epg.xml"
 
@@ -735,11 +735,11 @@ jobs:
           }
 
           if ((Get-Item $srcPl).Length -gt $maxSingleFileBytes) {
-              throw "merged_playlist.m3u exceeds the 45 MB limit."
+              throw "merged_playlist.m3u exceeds the 90 MB limit."
           }
 
           if ((Get-Item $srcEpg).Length -gt $maxSingleFileBytes) {
-              throw "merged_epg.xml exceeds the 45 MB limit."
+              throw "merged_epg.xml exceeds the 90 MB limit."
           }
 
           $stageDir = "/tmp/iptv_data_stage"
