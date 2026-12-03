@@ -108,11 +108,8 @@ jobs:
                 }
               }
               $upd = $raw
-              if ($sbC.Length -gt 0) { $upd = [regex]::Replace($upd, "(?i)(<tv\b[^>]*>)", ("" + "
-" + $sbC.ToString().TrimEnd("", "
-")), 1) }
-              if ($sbP.Length -gt 0) { $upd = [regex]::Replace($upd, "(?i)</tv>\s*" + $, ($sbP.ToString() + "</tv>
-")) }
+              if ($sbC.Length -gt 0) { $upd = [regex]::Replace($upd, "(?i)(<tv\b[^>]*>)", ("$1`n" + $sbC.ToString().TrimEnd("`r", "`n")), 1) }
+              if ($sbP.Length -gt 0) { $upd = [regex]::Replace($upd, "(?i)</tv>\s*$", ($sbP.ToString() + "</tv>`n")) }
               $null = [xml]$upd
               [System.IO.File]::WriteAllText($epgPath, $upd, (New-Object System.Text.UTF8Encoding($false)))
             }
@@ -138,3 +135,4 @@ jobs:
               git push -q origin HEAD:refs/heads/iptv-data
             }
           } finally { Pop-Location }
+
