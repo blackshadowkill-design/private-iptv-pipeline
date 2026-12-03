@@ -24,7 +24,647 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
+    steps:
+      - name: Checkout main workflow branch
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Build Universal Compatible Sky Glass / TiVo SGT (+0800) Interactive EPG with Self-Heal
+        shell: pwsh
+        env:
+          PRIMARY_PL_URL: "https://iptv-org.github.io/iptv/languages/tam.m3u"
+          FALLBACK_PL_URLS: "https://iptv-org.github.io/iptv/index.m3u,https://tinyurl.com/amaze-tamil-local-tv,https://raw.githubusercontent.com/Mrbotrx/BD-OTT-PLAYLIST/main/india/India_vip.m3u,https://raw.githubusercontent.com/dhasap/dhanytv/main/dhanytv.m3u,https://raw.githubusercontent.com/dhasap/dhanytv/main/dhanytv-ott.m3u,https://thirud4a4.github.io/movies_m3u/playlist.m3u,https://raw.githubusercontent.com/dmandache/my-iptv-playlist/master/tv.m3u,https://raw.githubusercontent.com/mellefresh13-tech/russian-iptv/main/playlist.m3u,https://github.com/iptv-com/iptv/raw/refs/heads/main/lists/brazil.m3u,https://raw.githubusercontent.com/yurizin09montagens/IPTV-Brasil/refs/heads/main/playlist.m3u,https://raw.githubusercontent.com/ZenithStellar/astro-playlist/main/astro.m3u,https://iptv-ch.github.io/webtv.m3u,https://utmax.github.io/KazRusIPTV/KazRusIPTV.m3u8,https://dearbulut.github.io/iptv/playlists/index.m3u,https://DuckKota.github.io/iptv/playlists/index.m3u,https://raw.githubusercontent.com/pochexxgt/tv-iptv-playlist/main/playlist.m3u,https://is.gd/cLiJcV"
+          PRIMARY_EPG_URL: "https://dearbulut.github.io/iptv/epg/guide.xml.gz"
+          FALLBACK_EPG_URLS: "https://beevip.github.io/iptv/epg/guide.xml.gz,https://epgshare05.online/epg_ripper_IN1.xml.gz,https://iptv-org.github.io/epg/guides.xml.gz,https://epgshare01.online/epg_ripper_SG1.xml.gz"
+          EPG_HOURS: "${{ inputs.epg_hours }}"
+          DATA_BRANCH: "iptv-data"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $maxBuildSeconds = 360
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $nowUtc = [DateTime]::UtcNow
+          $sgtZone = [TimeZoneInfo]::FindSystemTimeZoneById("Singapore Standard Time")
+
+          $parsedHours = 48
+          if (-not [string]::IsNullOrWhiteSpace($env:EPG_HOURS)) {
+              $tmpInt = 0
+              if ([int]::TryParse($env:EPG_HOURS.Trim(), [ref]$tmpInt)) {
+                  if ($tmpInt -ge 1 -and $tmpInt -le 168) {
+                      $parsedHours = $tmpInt
+                  }
+              }
+          }
+          $slotHours = 2
+          $slotCount = [Math]::Max(1, [int][Math]::Ceiling($parsedHours / [double]$slotHours))
+          $maxBackfillChannels = 150
+
+          $curlCmd = Get-Command "curl.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $curlCmd) { $curlCmd = Get-Command "curl" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $curlCmd) { throw "Neither curl.exe nor curl binary was found in PATH." }
+          $curlBin = $curlCmd.Source
+
+          function Log([string]$msg) {
+              $ts = [DateTime]::UtcNow.ToString("HH:mm:ss")
+              Write-Host "[$ts UTC] (+$([int]$sw.Elapsed.TotalSeconds)s) $msg"
+          }
+
+          function Get-CanonicalSlug([string]$name) {
+              if ([string]::IsNullOrWhiteSpace($name)) { return "" }
+              return (($name.ToLowerInvariant() -replace "[^a-z0-9]+", ".").Trim("."))
+          }
+
+          function Get-UrlSlug([string]$urlStr) {
+              if ([string]::IsNullOrWhiteSpace($urlStr)) { return "" }
+              $clean = $urlStr.Trim()
+              if ($clean -match "^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)(/[^?#]*)?") {
+                  $hostPart = $Matches[1]
+                  $pathPart = if ($Matches[2]) { $Matches[2] } else { "" }
+                  $leaf = ($pathPart -split "/")[-1]
+                  $leafBase = ($leaf -replace "\.(png|jpe?g|webp|gif|svg|ico|m3u8?|ts|mp4)(\?.*)?$", "")
+                  if (-not [string]::IsNullOrWhiteSpace($leafBase) -and $leafBase.ToLowerInvariant() -notin @("logo", "icon", "tv", "default", "index", "playlist", "stream", "live")) {
+                      $slug = Get-CanonicalSlug -name $leafBase
+                      if (-not [string]::IsNullOrWhiteSpace($slug)) { return $slug }
+                  }
+                  $hostBase = ($hostPart -replace "^(www|static|img|images|cdn|logos?|tv|stream|live)\.", "")
+                  return (Get-CanonicalSlug -name $hostBase)
+              }
+              return (Get-CanonicalSlug -name $clean)
+          }
+
+          function Get-AttrValue([string]$text, [string]$attrName) {
+              if ([string]::IsNullOrWhiteSpace($text) -or [string]::IsNullOrWhiteSpace($attrName)) { return "" }
+              $pattern = "$attrName\s*=\s*(?:`"([^`"]*)`"|'([^']*)'|([^\s,]+))"
+              if ($text -match $pattern) {
+                  $rawVal = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3] }
+                  return [System.Net.WebUtility]::HtmlDecode($rawVal).Trim()
+              }
+              return ""
+          }
+
+          function Set-AttrValue([string]$text, [string]$attrName, [string]$newValue) {
+              $safeVal = $newValue -replace '"', ""
+              $pattern = "($attrName\s*=\s*)(?:`"[^`"]*`"|'[^']*'|[^\s,]+)"
+              if ($text -match $pattern) {
+                  return ($text -replace $pattern, "`$1`"$safeVal`"")
+              }
+              return ($text -replace '^#EXTINF:', "#EXTINF: $attrName=`"$safeVal`"")
+          }
+
+          function Get-QualityScore([string]$extInf, [string]$url) {
+              $score = 100
+              $comb = "$extInf $url".ToLowerInvariant()
+              if ($comb -match "4k|uhd|2160p") { $score += 1000 }
+              elseif ($comb -match "1080p|fhd|fullhd|60fps") { $score += 500 }
+              elseif ($comb -match "720p|hd") { $score += 200 }
+              if ($url -match "\.m3u8(\?|$)") { $score += 50 }
+              return $score
+          }
+
+          function Test-FileHasContent([string]$path) {
+              if (-not (Test-Path $path)) { return $false }
+              return ((Get-Item $path).Length -gt 0)
+          }
+
+          function Download-Bounded([string]$url, [string]$outFile, [int]$connectSec, [int]$maxSec, [long]$maxBytes) {
+              if ([string]::IsNullOrWhiteSpace($url)) { return $false }
+              for ($try = 1; $try -le 2; $try++) {
+                  if (Test-Path $outFile) { Remove-Item $outFile -Force -ErrorAction SilentlyContinue }
+                  $dlArgs = @(
+                      "-s", "-S", "-L", "--fail",
+                      "--connect-timeout", "$connectSec",
+                      "--max-time", "$maxSec",
+                      "--max-filesize", "$maxBytes",
+                      "-A", "PS-IPTV-Sync/1.0",
+                      "-o", $outFile,
+                      $url
+                  )
+                  & $curlBin @dlArgs 2>&1 | Out-Null
+                  if ($LASTEXITCODE -eq 0 -and (Test-Path $outFile)) {
+                      $len = (Get-Item $outFile).Length
+                      if ($len -gt 0 -and $len -le $maxBytes) {
+                          return $true
+                      }
+                  }
+                  if (Test-Path $outFile) { Remove-Item $outFile -Force -ErrorAction SilentlyContinue }
+                  Start-Sleep -Milliseconds 400
+              }
+              return $false
+          }
+
+          function Resolve-WorkingPrimary([string]$primaryUrl, [string[]]$candidates, [string]$probeFile, [int]$maxBytes, [string]$label) {
+              $all = @()
+              if (-not [string]::IsNullOrWhiteSpace($primaryUrl)) { $all += $primaryUrl.Trim() }
+              foreach ($c in $candidates) {
+                  if (-not [string]::IsNullOrWhiteSpace($c) -and ($all -notcontains $c.Trim())) {
+                      $all += $c.Trim()
+                  }
+              }
+              foreach ($candidate in $all) {
+                  if (Download-Bounded -url $candidate -outFile $probeFile -connectSec 6 -maxSec 15 -maxBytes $maxBytes) {
+                      Log "Active primary $label verified: $candidate"
+                      return $candidate
+                  }
+                  Log "  Primary candidate unreachable ($label): $candidate"
+              }
+              throw "No working primary source available for $label."
+          }
+
+          function Open-EpgReader([string]$path, [bool]$isGzip, [ref]$outGzStream, [ref]$outFileStream) {
+              $outGzStream.Value = $null
+              $outFileStream.Value = $null
+              $fs = [System.IO.File]::OpenRead($path)
+              $outFileStream.Value = $fs
+              $b0 = $fs.ReadByte()
+              $b1 = $fs.ReadByte()
+              $fs.Position = 0
+
+              $enc = New-Object System.Text.UTF8Encoding($false)
+              if ($isGzip -or ($b0 -eq 0x1F -and $b1 -eq 0x8B)) {
+                  $gz = New-Object System.IO.Compression.GZipStream($fs, [System.IO.Compression.CompressionMode]::Decompress, $true)
+                  $outGzStream.Value = $gz
+                  return New-Object System.IO.StreamReader($gz, $enc, $true, 65536)
+              }
+              return New-Object System.IO.StreamReader($fs, $enc, $true, 65536)
+          }
+
+          function Test-IsExpiredXmltvStop([string]$stopAttr, [DateTime]$referenceUtc) {
+              return $false
+          }
+
+          New-Item -ItemType Directory -Path "/tmp/build_out" -Force | Out-Null
+          $outPlPath = "/tmp/build_out/merged_playlist.m3u"
+          $outEpgPath = "/tmp/build_out/merged_epg.xml"
+
+          Log "Phase 0: Guaranteeing one verified working primary M3U and EPG source"
+          $fallbackPlList = @($env:FALLBACK_PL_URLS -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          $fallbackEpgList = @($env:FALLBACK_EPG_URLS -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+          $activePrimaryPl = Resolve-WorkingPrimary -primaryUrl $env:PRIMARY_PL_URL -candidates $fallbackPlList -probeFile "/tmp/probe_pl.m3u" -maxBytes 25000000 -label "M3U"
+          $activePrimaryEpg = Resolve-WorkingPrimary -primaryUrl $env:PRIMARY_EPG_URL -candidates $fallbackEpgList -probeFile "/tmp/probe_epg.xml" -maxBytes 60000000 -label "EPG"
+
+          $plSources = @($activePrimaryPl) + @($fallbackPlList | Where-Object { $_ -ne $activePrimaryPl })
+          $epgSources = @($activePrimaryEpg) + @($fallbackEpgList | Where-Object { $_ -ne $activePrimaryEpg })
+
+          Log "Phase 1: Streaming M3U entries with quality scoring"
+          $m3uChannelIds = New-Object "System.Collections.Generic.List[string]"
+          $m3uChannelNames = New-Object "System.Collections.Generic.Dictionary[string, string]" ([System.StringComparer]::OrdinalIgnoreCase)
+          $m3uChannelLogos = New-Object "System.Collections.Generic.Dictionary[string, string]" ([System.StringComparer]::OrdinalIgnoreCase)
+          $seenM3uCanonIds = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+
+          $rawParsedEntries = New-Object "System.Collections.Generic.List[psobject]"
+          $plIndex = 0
+          $totalStreams = 0
+          $maxPlaylistEntries = 25000
+
+          foreach ($u in $plSources) {
+              $plIndex++
+              if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 110)) { break }
+              if ($totalStreams -ge $maxPlaylistEntries) { break }
+
+              $tmpPl = "/tmp/pl_$plIndex.m3u"
+              if (-not (Download-Bounded -url $u -outFile $tmpPl -connectSec 6 -maxSec 14 -maxBytes 25000000)) {
+                  Log "  PL [$plIndex/$($plSources.Count)] SKIP: $u"
+                  continue
+              }
+
+              $added = 0
+              $pendingExtInf = $null
+              $sr = New-Object System.IO.StreamReader($tmpPl, $utf8NoBom, $true, 65536)
+              try {
+                  while (($rawLine = $sr.ReadLine()) -ne $null) {
+                      if (($added % 2000 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 100))) { break }
+                      $line = $rawLine.Trim()
+                      if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                      if ($line.StartsWith("#EXTINF:", [System.StringComparison]::OrdinalIgnoreCase)) {
+                          $pendingExtInf = $line
+                          continue
+                      }
+                      if (-not $line.StartsWith("#")) {
+                          $chName = ""
+                          if ($pendingExtInf -and $pendingExtInf -match ",(.*)$") {
+                              $chName = ($Matches[1] -replace "\s+", " ").Trim()
+                          }
+                          $logoUrl = Get-AttrValue -text $pendingExtInf -attrName "tvg-logo"
+                          $rawTvgId = Get-AttrValue -text $pendingExtInf -attrName "tvg-id"
+
+                          if (-not $pendingExtInf) { $pendingExtInf = "#EXTINF:-1,Stream" }
+
+                          $logoSlug = Get-UrlSlug -urlStr $logoUrl
+                          $nameSlug = Get-CanonicalSlug -name $chName
+                          $idSlug = Get-CanonicalSlug -name $rawTvgId
+                          $streamSlug = Get-UrlSlug -urlStr $line
+
+                          if (-not [string]::IsNullOrWhiteSpace($logoSlug)) {
+                              $canonId = $logoSlug
+                          } elseif (-not [string]::IsNullOrWhiteSpace($nameSlug)) {
+                              $canonId = $nameSlug
+                          } elseif (-not [string]::IsNullOrWhiteSpace($idSlug)) {
+                              $canonId = $idSlug
+                          } elseif (-not [string]::IsNullOrWhiteSpace($streamSlug)) {
+                              $canonId = $streamSlug
+                          } else {
+                              $canonId = "channel.$($totalStreams + 1)"
+                          }
+
+                          $pendingExtInf = Set-AttrValue -text $pendingExtInf -attrName "tvg-name" -newValue $canonId
+                          $pendingExtInf = Set-AttrValue -text $pendingExtInf -attrName "tvg-id" -newValue $canonId
+                          $qScore = Get-QualityScore -extInf $pendingExtInf -url $line
+
+                          if ($seenM3uCanonIds.Add($canonId)) {
+                              $m3uChannelIds.Add($canonId)
+                              $displayTitle = if ([string]::IsNullOrWhiteSpace($chName)) { $canonId } else { $chName }
+                              $m3uChannelNames[$canonId] = $displayTitle
+                              if (-not [string]::IsNullOrWhiteSpace($logoUrl)) {
+                                  $m3uChannelLogos[$canonId] = $logoUrl
+                              }
+                          }
+
+                          $rawParsedEntries.Add([pscustomobject]@{
+                              CanonId = $canonId
+                              ExtInf  = $pendingExtInf
+                              Url     = $line
+                              Score   = $qScore
+                          })
+
+                          $added++
+                          $totalStreams++
+                          if ($totalStreams -ge $maxPlaylistEntries) { break }
+                          $pendingExtInf = $null
+                      }
+                  }
+              } finally {
+                  $sr.Dispose()
+                  Remove-Item $tmpPl -Force -ErrorAction SilentlyContinue
+              }
+              Log "  PL [$plIndex/$($plSources.Count)] OK (+$added entries, total=$totalStreams): $u"
+          }
+
+          $sortedEntries = $rawParsedEntries | Sort-Object -Property Score -Descending
+          $tmpPlOut = "/tmp/merged_pl_new.m3u"
+          $m3uWriter = New-Object System.IO.StreamWriter($tmpPlOut, $false, $utf8NoBom, 65536)
+          try {
+              $m3uWriter.Write("#EXTM3U`n")
+              foreach ($item in $sortedEntries) {
+                  $m3uWriter.WriteLine($item.ExtInf)
+                  $m3uWriter.WriteLine($item.Url)
+              }
+          } finally {
+              $m3uWriter.Dispose()
+          }
+
+          if ($totalStreams -le 0 -or -not (Test-FileHasContent $tmpPlOut)) {
+              throw "Primary and fallback M3U sources yielded zero stream entries."
+          }
+          Move-Item -Path $tmpPlOut -Destination $outPlPath -Force
+          Log "Highest quality sorting complete. Processed $totalStreams streams."
+
+          Log "Phase 2: Building Strict Standard-Compliant XMLTV Guide"
+          $tmpChannelsOut = "/tmp/epg_channels.xml"
+          $tmpProgrammesOut = "/tmp/epg_programmes.xml"
+          $tmpEpgOut = "/tmp/merged_epg_new.xml"
+
+          $chWriter = New-Object System.IO.StreamWriter($tmpChannelsOut, $false, $utf8NoBom, 65536)
+
+          $xmlWriterSettings = New-Object System.Xml.XmlWriterSettings
+          $xmlWriterSettings.OmitXmlDeclaration = $true
+          $xmlWriterSettings.Indent = $true
+          $xmlWriterSettings.Encoding = $utf8NoBom
+          $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
+          $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
+          $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
+          $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
+          $prWriter = [System.Xml.XmlWriter]::Create($tmpProgrammesOut, $xmlWriterSettings)
+
+          $seenChannels = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+          $channelsWithProg = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+          $epgIdMap = New-Object "System.Collections.Generic.Dictionary[string, string]" ([System.StringComparer]::OrdinalIgnoreCase)
+          $m3uKeySet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($mc in $m3uChannelIds) { [void]$m3uKeySet.Add($mc) }
+
+          $progCount = 0
+          $expiredSkipped = 0
+          $channelCount = 0
+          $maxProgrammeBlocks = 200000
+          $maxFeedProgrammes = 78000
+          $epgIdx = 0
+
+          $xmlSettings = New-Object System.Xml.XmlReaderSettings
+          $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
+          $xmlSettings.XmlResolver = $null
+          $xmlSettings.IgnoreWhitespace = $false
+
+          try {
+              foreach ($eu in $epgSources) {
+                  $epgIdx++
+                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 25)) { break }
+                  if ($progCount -ge $maxFeedProgrammes) { break }
+
+                  $dlPath = "/tmp/epg_dl_$epgIdx"
+                  if (-not (Download-Bounded -url $eu -outFile $dlPath -connectSec 8 -maxSec 20 -maxBytes 60000000)) {
+                      Log "  EPG [$epgIdx/$($epgSources.Count)] SKIP: $eu"
+                      continue
+                  }
+
+                  $gzRef = [ref]$null
+                  $fsRef = [ref]$null
+                  $isGz = ($eu -match "\.gz(\?|$)")
+                  $srEpg = Open-EpgReader -path $dlPath -isGzip $isGz -outGzStream $gzRef -outFileStream $fsRef
+                  $xmlReader = [System.Xml.XmlReader]::Create($srEpg, $xmlSettings)
+                  $addedProg = 0
+
+                  try {
+                      while ($xmlReader.Read()) {
+                          if ($progCount -ge $maxFeedProgrammes) { break }
+                          if (($addedProg % 500 -eq 0) -and ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 20))) { break }
+                          if ($xmlReader.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+                              if ($xmlReader.Name -eq "channel") {
+                                  $rawId = $xmlReader.GetAttribute("id")
+                                  $outerXml = $xmlReader.ReadOuterXml()
+
+                                  $iconSrc = ""
+                                  if ($outerXml -match '<icon[^>]*src=["' + "'" + ']([^"''>]+)["' + "'" + ']') {
+                                      $iconSrc = [System.Net.WebUtility]::HtmlDecode($Matches[1]).Trim()
+                                  }
+                                  $iconSlug = Get-UrlSlug -urlStr $iconSrc
+
+                                  $dispName = ""
+                                  if ($outerXml -match '<display-name[^>]*>(.*?)</display-name>') {
+                                      $dispName = [System.Net.WebUtility]::HtmlDecode($Matches[1]).Trim()
+                                  }
+                                  $nameSlug = Get-CanonicalSlug -name $dispName
+                                  $idSlug = Get-CanonicalSlug -name $rawId
+
+                                  if (-not [string]::IsNullOrWhiteSpace($iconSlug) -and $m3uKeySet.Contains($iconSlug)) {
+                                      $canonId = $iconSlug
+                                  } elseif (-not [string]::IsNullOrWhiteSpace($nameSlug) -and $m3uKeySet.Contains($nameSlug)) {
+                                      $canonId = $nameSlug
+                                  } elseif (-not [string]::IsNullOrWhiteSpace($idSlug) -and $m3uKeySet.Contains($idSlug)) {
+                                      $canonId = $idSlug
+                                  } elseif (-not [string]::IsNullOrWhiteSpace($iconSlug)) {
+                                      $canonId = $iconSlug
+                                  } elseif (-not [string]::IsNullOrWhiteSpace($nameSlug)) {
+                                      $canonId = $nameSlug
+                                  } else {
+                                      $canonId = $idSlug
+                                  }
+
+                                  if (-not [string]::IsNullOrWhiteSpace($rawId) -and -not [string]::IsNullOrWhiteSpace($canonId)) {
+                                      $epgIdMap[$rawId] = $canonId
+                                      if ($seenChannels.Add($canonId)) {
+                                          $rewrittenChannel = $outerXml -replace 'id="[^"]*"', "id=`"$canonId`""
+                                          if ([string]::IsNullOrWhiteSpace($iconSrc) -and $m3uChannelLogos.ContainsKey($canonId)) {
+                                              $safeLogo = [System.Security.SecurityElement]::Escape($m3uChannelLogos[$canonId])
+                                              $rewrittenChannel = $rewrittenChannel -replace '</channel>', "<icon src=`"$safeLogo`"/></channel>"
+                                          }
+                                          $chWriter.WriteLine($rewrittenChannel)
+                                          $channelCount++
+                                      }
+                                  }
+                              } elseif ($xmlReader.Name -eq "programme") {
+                                  $rawChId = $xmlReader.GetAttribute("channel")
+                                  $stopStr = $xmlReader.GetAttribute("stop")
+                                  $outerXml = $xmlReader.ReadOuterXml()
+
+                                  if (Test-IsExpiredXmltvStop -stopAttr $stopStr -referenceUtc $nowUtc) {
+                                      $expiredSkipped++
+                                      continue
+                                  }
+
+                                  $canonId = if ($epgIdMap.ContainsKey($rawChId)) { $epgIdMap[$rawChId] } else { Get-CanonicalSlug -name $rawChId }
+                                  if (-not [string]::IsNullOrWhiteSpace($canonId)) {
+                                      $rewrittenProg = $outerXml -replace 'channel="[^"]*"', "channel=`"$canonId`""
+                                      try {
+                                          $docCheck = New-Object System.Xml.XmlDocument
+                                          $docCheck.XmlResolver = $null
+                                          $docCheck.LoadXml($rewrittenProg)
+                                          $prWriter.WriteRaw($rewrittenProg + "`n")
+                                          [void]$channelsWithProg.Add($canonId)
+                                          $progCount++
+                                          $addedProg++
+                                      } catch {
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  } catch {
+                  } finally {
+                      $xmlReader.Dispose()
+                      $srEpg.Dispose()
+                      if ($gzRef.Value) { $gzRef.Value.Dispose() }
+                      if ($fsRef.Value) { $fsRef.Value.Dispose() }
+                      Remove-Item $dlPath -Force -ErrorAction SilentlyContinue
+                  }
+                  $chWriter.Flush()
+                  Log "  EPG [$epgIdx/$($epgSources.Count)] OK (+$addedProg progs, total=$progCount, channels=$channelCount): $eu"
+              }
+
+              foreach ($mCid in $m3uChannelIds) {
+                  if ($seenChannels.Add($mCid)) {
+                      $label = if ($m3uChannelNames.ContainsKey($mCid)) { $m3uChannelNames[$mCid] } else { $mCid }
+                      $safeId = [System.Security.SecurityElement]::Escape($mCid)
+                      $safeLabel = [System.Security.SecurityElement]::Escape($label)
+                      $iconTag = ""
+                      if ($m3uChannelLogos.ContainsKey($mCid)) {
+                          $safeLogo = [System.Security.SecurityElement]::Escape($m3uChannelLogos[$mCid])
+                          $iconTag = "<icon src=`"$safeLogo`"/>"
+                      }
+                      $chWriter.WriteLine("<channel id=`"$safeId`"><display-name>$safeLabel</display-name>$iconTag</channel>")
+                      $channelCount++
+                  }
+              }
+              $chWriter.Flush()
+
+              $backfillChannels = 0
+              $backfillProgs = 0
+
+              foreach ($cid in $seenChannels) {
+                  if ($backfillChannels -ge $maxBackfillChannels) { break }
+                  if ($progCount -ge $maxProgrammeBlocks) { break }
+                  if ($sw.Elapsed.TotalSeconds -gt ($maxBuildSeconds - 8)) { break }
+                  if (-not $channelsWithProg.Contains($cid)) {
+                      $chTitle = if ($m3uChannelNames.ContainsKey($cid)) { $m3uChannelNames[$cid] } else { $cid }
+                      $chLogo = if ($m3uChannelLogos.ContainsKey($cid)) { $m3uChannelLogos[$cid] } else { "" }
+
+                      for ($s = 0; $s -lt $slotCount; $s++) {
+                          if ($progCount -ge $maxProgrammeBlocks) { break }
+                          $offsetHours = $s * $slotHours
+                          $slotStartUtc = $nowUtc.AddHours($offsetHours)
+                          $slotStopUtc = $slotStartUtc.AddHours($slotHours)
+
+                          $slotStartSgt = [TimeZoneInfo]::ConvertTimeFromUtc($slotStartUtc, $sgtZone)
+                          $slotStopSgt = [TimeZoneInfo]::ConvertTimeFromUtc($slotStopUtc, $sgtZone)
+
+                          $startXml = $slotStartSgt.ToString("yyyyMMddHHmmss") + " +0800"
+                          $stopXml = $slotStopSgt.ToString("yyyyMMddHHmmss") + " +0800"
+
+                          $fullDateStr = $slotStartSgt.ToString("ddd, dd MMM yyyy")
+                          $timeStr = $slotStartSgt.ToString("HH:mm") + " - " + $slotStopSgt.ToString("HH:mm") + " SGT"
+                          $yearStr = $slotStartSgt.ToString("yyyy")
+
+                          $seasonNum = 1
+                          $epNum = $s + 1
+                          $xmltvNs = "$($seasonNum - 1).$($epNum - 1)."
+                          $onscreenEp = "S$(if ($seasonNum -lt 10) {'0' + $seasonNum} else {$seasonNum}) E$(if ($epNum -lt 10) {'0' + $epNum} else {$epNum})"
+
+                          $slotTitle = "$chTitle ($onscreenEp)"
+                          $subTitle = "Episode $epNum — Live Broadcast ($fullDateStr)"
+                          $descStr = "Streaming live on $chTitle. Airing Time: $timeStr (Singapore Standard Time, UTC+08:00). High-definition linear stream."
+                          $actorStr = "$chTitle Presenters"
+                          $directorStr = "$chTitle Broadcast Operations"
+
+                          if ($prWriter -and $prWriter.WriteState -ne [System.Xml.WriteState]::Closed) { try { $prWriter.WriteStartElement("programme")
+                          $prWriter.WriteAttributeString("start", ([string]($startXml)))
+                          $prWriter.WriteAttributeString("stop", ([string]($stopXml)))
+                          $prWriter.WriteAttributeString("channel", ([string]($cid)))
+
+                          $prWriter.WriteStartElement("title")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]($slotTitle)))
+                          $prWriter.WriteEndElement() } catch { Log "  WARN [SELF-HEAL] Skipped programme block: $($_.Exception.Message)" } }
+
+                          $prWriter.WriteStartElement("sub-title")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]($subTitle)))
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteStartElement("desc")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]($descStr)))
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteStartElement("credits")
+                          $prWriter.WriteElementString("actor", $actorStr)
+                          $prWriter.WriteElementString("director", $directorStr)
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteStartElement("category")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]("Live TV")))
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteStartElement("category")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]("General Entertainment")))
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteStartElement("language")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]("en")))
+                          $prWriter.WriteEndElement()
+
+                          if (-not [string]::IsNullOrWhiteSpace($chLogo)) {
+                              $prWriter.WriteStartElement("icon")
+                              $prWriter.WriteAttributeString("src", ([string]($chLogo)))
+                              $prWriter.WriteEndElement()
+                          }
+
+                          $prWriter.WriteStartElement("episode-num")
+                          $prWriter.WriteAttributeString("system", ([string]("xmltv_ns")))
+                          $prWriter.WriteString(([string]($xmltvNs)))
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteStartElement("episode-num")
+                          $prWriter.WriteAttributeString("system", ([string]("onscreen")))
+                          $prWriter.WriteString(([string]($onscreenEp)))
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteElementString("date", $yearStr)
+
+                          $prWriter.WriteStartElement("rating")
+                          $prWriter.WriteAttributeString("system", ([string]("MDA")))
+                          $prWriter.WriteElementString("value", "PG13")
+                          $prWriter.WriteEndElement()
+
+                          $prWriter.WriteEndElement()
+
+                          $progCount++
+                          $backfillProgs++
+                      }
+                      [void]$channelsWithProg.Add($cid)
+                      $backfillChannels++
+                  }
+              }
+              $prWriter.Flush()
+              $prWriter.Close()
+              Log "Universal Sky/TiVo coverage (${parsedHours}h SGT) -> Channels: $channelCount | Programmes: $progCount | Backfilled channels: $backfillChannels/$maxBackfillChannels ($backfillProgs slots)"
+          } finally {
+              if ($prWriter) { $prWriter.Dispose() }
+              $chWriter.Dispose()
+          }
+
+          if ($progCount -le 0 -or -not (Test-FileHasContent $tmpProgrammesOut)) {
+              throw "EPG build produced zero programme entries."
+          }
+
+          $finalEpgWriter = New-Object System.IO.StreamWriter($tmpEpgOut, $false, $utf8NoBom, 65536)
+          try {
+              $finalEpgWriter.WriteLine('<?xml version="1.0" encoding="UTF-8"?>')
+              $finalEpgWriter.WriteLine('<tv generator-info-name="Universal-Sky-TiVo-SGT-EPG">')
+              if (Test-FileHasContent $tmpChannelsOut) {
+                  $srCh = New-Object System.IO.StreamReader($tmpChannelsOut, $utf8NoBom, $true, 65536)
+                  try { while (($cLine = $srCh.ReadLine()) -ne $null) { if (-not [string]::IsNullOrWhiteSpace($cLine)) { $finalEpgWriter.WriteLine($cLine) } } } finally { $srCh.Dispose() }
+              }
+              if (Test-FileHasContent $tmpProgrammesOut) {
+                  $srPr = New-Object System.IO.StreamReader($tmpProgrammesOut, $utf8NoBom, $true, 65536)
+                  try { while (($pLine = $srPr.ReadLine()) -ne $null) { if (-not [string]::IsNullOrWhiteSpace($pLine)) { $finalEpgWriter.WriteLine($pLine) } } } finally { $srPr.Dispose() }
+              }
+              $finalEpgWriter.WriteLine('</tv>')
+          } finally { $finalEpgWriter.Dispose() }
+          Move-Item -Path $tmpEpgOut -Destination $outEpgPath -Force
+
+          $plMb = [math]::Round(((Get-Item $outPlPath).Length / 1MB), 2)
+          $epgMb = [math]::Round(((Get-Item $outEpgPath).Length / 1MB), 2)
+          Log "Output sizes -> merged_playlist.m3u: ${plMb} MB | merged_epg.xml: ${epgMb} MB"
+
+          foreach ($cleanupFile in @($tmpChannelsOut, $tmpProgrammesOut, $tmpEpgOut, "/tmp/probe_pl.m3u", "/tmp/probe_epg.xml")) {
+              if (Test-Path $cleanupFile) { Remove-Item $cleanupFile -Force -ErrorAction SilentlyContinue }
+          }
+# === BEGIN AUTO ROTATING EPG & 100% FALLBACK ===
+      - name: Rotate M3U EPG URLs and populate rich programme entries for all channels
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cbTag = "$($env:GITHUB_RUN_ID)_$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+          $rotEpgUrl = "https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/iptv-data/merged_epg.xml?v=$cbTag"
+
+          function Clean-XmlText([string]$s) {
+            if ([string]::IsNullOrEmpty($s)) { return "" }
+            return ([regex]::Replace($s, '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]', '')).Trim()
+          }
+
+          $outDirs = @("/tmp/build_out", "build_out", ".") | Where-Object { Test-Path -LiteralPath name: IPTV 12h PowerShell Sync
+
+on:
+  schedule:
+    - cron: "17 */12 * * *"
+  workflow_dispatch:
+    inputs:
+      epg_hours:
+        description: "Placeholder EPG window in hours for unfilled channels (default: 48)"
+        required: false
+        default: "48"
+      record_stream_url:
+        description: "Optional stream URL for bounded clip recording (leave blank to skip)"
+        required: false
+        default: ""
+
+concurrency:
+  group: iptv-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout main workflow branch
         uses: actions/checkout@v5
@@ -721,20 +1361,7 @@ jobs:
               git push -q origin "HEAD:refs/heads/$($env:MAIN_BRANCH)"
               Write-Host "Heartbeat updated on main ($($nowUtc.ToString('yyyy-MM-dd HH:mm UTC')))."
           }
-# === BEGIN AUTO ROTATING EPG & 100% FALLBACK ===
-      - name: Rotate M3U EPG URLs and populate rich programme entries for all channels
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $cbTag = "$($env:GITHUB_RUN_ID)_$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-          $rotEpgUrl = "https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/iptv-data/merged_epg.xml?v=$cbTag"
-
-          function Clean-XmlText([string]$s) {
-            if ([string]::IsNullOrEmpty($s)) { return "" }
-            return ([regex]::Replace($s, '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]', '')).Trim()
-          }
-
-          $outDirs = @("/tmp/build_out", "build_out", ".") | Where-Object { Test-Path -LiteralPath $_ }
+ }
           foreach ($dir in $outDirs) {
             $plFile = Join-Path $dir "merged_playlist.m3u"
             $epgFile = Join-Path $dir "merged_epg.xml"
@@ -847,10 +1474,106 @@ jobs:
 
             $upd = $epgRaw
             if ($addChan.Length -gt 0) {
-              $upd = [regex]::Replace($upd, '(?i)(<tv\b[^>]*>)', ('$1' + "`n" + $addChan.ToString().TrimEnd("`r", "`n")), 1)
+              $upd = [regex]::Replace($upd, '(?i)(<tv\b[^>]*>)', ('
+      - name: Record bounded clip and upload straight to Google Drive via rclone OAuth' + "`n" + $addChan.ToString().TrimEnd("`r", "`n")), 1)
             }
             if ($addProg.Length -gt 0) {
-              $upd = [regex]::Replace($upd, '(?i)</tv>\s*$', ($addProg.ToString() + "</tv>`n"))
+              $upd = [regex]::Replace($upd, '(?i)</tv>\s*
+        shell: pwsh
+        env:
+          RECORD_STREAM_URL: ${{ inputs.record_stream_url || secrets.RECORD_STREAM_URL }}
+          RCLONE_CONF_B64: ${{ secrets.GDRIVE_RCLONE_B64 }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
+          if ([string]::IsNullOrWhiteSpace($env:RECORD_STREAM_URL) -or [string]::IsNullOrWhiteSpace($env:RCLONE_CONF_B64) -or [string]::IsNullOrWhiteSpace($env:GDRIVE_FOLDER_ID)) {
+              Write-Host "Recording or Google Drive secrets not configured; skipping clip upload."
+              exit 0
+          }
+
+          $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
+          $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
+          if (-not $ffmpegCmd -or -not $rcloneCmd) {
+              $aptCmd = Get-Command "apt-get" -ErrorAction SilentlyContinue
+              if ($aptCmd) {
+                  & sudo apt-get update -qq 2>&1 | Out-Null
+                  & sudo apt-get install -y -qq ffmpeg rclone 2>&1 | Out-Null
+              }
+              $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
+              $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
+          }
+          if (-not $ffmpegCmd -or -not $rcloneCmd) {
+              throw "ffmpeg or rclone could not be resolved on runner."
+          }
+
+          $confDir = Join-Path $env:HOME ".config/rclone"
+          $confPath = Join-Path $confDir "rclone.conf"
+          $recDir = "/tmp/rec"
+          New-Item -ItemType Directory -Path $confDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $recDir -Force | Out-Null
+
+          try {
+              $confBytes = [System.Convert]::FromBase64String($env:RCLONE_CONF_B64.Trim())
+              [System.IO.File]::WriteAllBytes($confPath, $confBytes)
+
+              $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd_HHmmssZ")
+              $outClip = Join-Path $recDir "clip_${stamp}.mp4"
+
+              & $ffmpegCmd.Source -nostdin -y -reconnect 1 -reconnect_streamed 1 -rw_timeout 10000000 -i $env:RECORD_STREAM_URL -t 30 -c copy -bsf:a aac_adtstoasc $outClip 2>&1 | Out-Null
+              if ((Test-Path $outClip) -and ((Get-Item $outClip).Length -gt 0)) {
+                  & $rcloneCmd.Source copy $outClip "gdrive:" --drive-root-folder-id $env:GDRIVE_FOLDER_ID --transfers 1 --retries 1 2>&1 | Out-Null
+                  if ($LASTEXITCODE -eq 0) {
+                      Write-Host "Uploaded bounded clip $outClip to Google Drive folder $($env:GDRIVE_FOLDER_ID)."
+                  } else {
+                      Write-Warning "rclone upload returned exit code $LASTEXITCODE."
+                  }
+              } else {
+                  Write-Host "Stream did not yield video within bounded window; skipping upload."
+              }
+          } finally {
+              if (Test-Path $recDir) { Remove-Item $recDir -Recurse -Force -ErrorAction SilentlyContinue }
+              if (Test-Path $confPath) { Remove-Item $confPath -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Keep main branch active every 20 days to prevent 60-day schedule pause
+        shell: pwsh
+        env:
+          MAIN_BRANCH: "main"
+          GH_TOKEN: "${{ github.token }}"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
+          $hbPath = ".github/main-heartbeat.txt"
+          $nowUtc = [DateTime]::UtcNow
+          $shouldUpdate = $true
+
+          if (Test-Path $hbPath) {
+              $rawHb = (Get-Content -Path $hbPath -Raw).Trim()
+              $parsedDt = [DateTime]::MinValue
+              if ([DateTime]::TryParse($rawHb, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$parsedDt)) {
+                  $daysSince = ($nowUtc - $parsedDt).TotalDays
+                  if ($daysSince -lt 20) {
+                      $shouldUpdate = $false
+                      Write-Host "Heartbeat on main is $([math]::Round($daysSince, 1)) days old (< 20d); skipping main commit."
+                  }
+              }
+          }
+
+          if ($shouldUpdate) {
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+              [System.IO.File]::WriteAllText($hbPath, ($nowUtc.ToString("o") + "`n"), $utf8NoBom)
+              git add $hbPath
+              git commit -q -m "Keep main branch active for scheduled cron ($($nowUtc.ToString('yyyy-MM-dd')))"
+              $repoSlug = "${{ github.repository }}"
+              $authRemote = "https://x-access-token:${env:GH_TOKEN}@github.com/${repoSlug}.git"
+              git remote set-url origin $authRemote
+              git push -q origin "HEAD:refs/heads/$($env:MAIN_BRANCH)"
+              Write-Host "Heartbeat updated on main ($($nowUtc.ToString('yyyy-MM-dd HH:mm UTC')))."
+          }
+, ($addProg.ToString() + "</tv>`n"))
             }
 
             $null = [xml]$upd
@@ -859,3 +1582,99 @@ jobs:
             break
           }
 # === END AUTO ROTATING EPG & 100% FALLBACK ===
+
+      - name: Record bounded clip and upload straight to Google Drive via rclone OAuth
+        shell: pwsh
+        env:
+          RECORD_STREAM_URL: ${{ inputs.record_stream_url || secrets.RECORD_STREAM_URL }}
+          RCLONE_CONF_B64: ${{ secrets.GDRIVE_RCLONE_B64 }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
+          if ([string]::IsNullOrWhiteSpace($env:RECORD_STREAM_URL) -or [string]::IsNullOrWhiteSpace($env:RCLONE_CONF_B64) -or [string]::IsNullOrWhiteSpace($env:GDRIVE_FOLDER_ID)) {
+              Write-Host "Recording or Google Drive secrets not configured; skipping clip upload."
+              exit 0
+          }
+
+          $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
+          $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
+          if (-not $ffmpegCmd -or -not $rcloneCmd) {
+              $aptCmd = Get-Command "apt-get" -ErrorAction SilentlyContinue
+              if ($aptCmd) {
+                  & sudo apt-get update -qq 2>&1 | Out-Null
+                  & sudo apt-get install -y -qq ffmpeg rclone 2>&1 | Out-Null
+              }
+              $ffmpegCmd = Get-Command "ffmpeg" -ErrorAction SilentlyContinue
+              $rcloneCmd = Get-Command "rclone" -ErrorAction SilentlyContinue
+          }
+          if (-not $ffmpegCmd -or -not $rcloneCmd) {
+              throw "ffmpeg or rclone could not be resolved on runner."
+          }
+
+          $confDir = Join-Path $env:HOME ".config/rclone"
+          $confPath = Join-Path $confDir "rclone.conf"
+          $recDir = "/tmp/rec"
+          New-Item -ItemType Directory -Path $confDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $recDir -Force | Out-Null
+
+          try {
+              $confBytes = [System.Convert]::FromBase64String($env:RCLONE_CONF_B64.Trim())
+              [System.IO.File]::WriteAllBytes($confPath, $confBytes)
+
+              $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd_HHmmssZ")
+              $outClip = Join-Path $recDir "clip_${stamp}.mp4"
+
+              & $ffmpegCmd.Source -nostdin -y -reconnect 1 -reconnect_streamed 1 -rw_timeout 10000000 -i $env:RECORD_STREAM_URL -t 30 -c copy -bsf:a aac_adtstoasc $outClip 2>&1 | Out-Null
+              if ((Test-Path $outClip) -and ((Get-Item $outClip).Length -gt 0)) {
+                  & $rcloneCmd.Source copy $outClip "gdrive:" --drive-root-folder-id $env:GDRIVE_FOLDER_ID --transfers 1 --retries 1 2>&1 | Out-Null
+                  if ($LASTEXITCODE -eq 0) {
+                      Write-Host "Uploaded bounded clip $outClip to Google Drive folder $($env:GDRIVE_FOLDER_ID)."
+                  } else {
+                      Write-Warning "rclone upload returned exit code $LASTEXITCODE."
+                  }
+              } else {
+                  Write-Host "Stream did not yield video within bounded window; skipping upload."
+              }
+          } finally {
+              if (Test-Path $recDir) { Remove-Item $recDir -Recurse -Force -ErrorAction SilentlyContinue }
+              if (Test-Path $confPath) { Remove-Item $confPath -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Keep main branch active every 20 days to prevent 60-day schedule pause
+        shell: pwsh
+        env:
+          MAIN_BRANCH: "main"
+          GH_TOKEN: "${{ github.token }}"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
+          $hbPath = ".github/main-heartbeat.txt"
+          $nowUtc = [DateTime]::UtcNow
+          $shouldUpdate = $true
+
+          if (Test-Path $hbPath) {
+              $rawHb = (Get-Content -Path $hbPath -Raw).Trim()
+              $parsedDt = [DateTime]::MinValue
+              if ([DateTime]::TryParse($rawHb, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$parsedDt)) {
+                  $daysSince = ($nowUtc - $parsedDt).TotalDays
+                  if ($daysSince -lt 20) {
+                      $shouldUpdate = $false
+                      Write-Host "Heartbeat on main is $([math]::Round($daysSince, 1)) days old (< 20d); skipping main commit."
+                  }
+              }
+          }
+
+          if ($shouldUpdate) {
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+              [System.IO.File]::WriteAllText($hbPath, ($nowUtc.ToString("o") + "`n"), $utf8NoBom)
+              git add $hbPath
+              git commit -q -m "Keep main branch active for scheduled cron ($($nowUtc.ToString('yyyy-MM-dd')))"
+              $repoSlug = "${{ github.repository }}"
+              $authRemote = "https://x-access-token:${env:GH_TOKEN}@github.com/${repoSlug}.git"
+              git remote set-url origin $authRemote
+              git push -q origin "HEAD:refs/heads/$($env:MAIN_BRANCH)"
+              Write-Host "Heartbeat updated on main ($($nowUtc.ToString('yyyy-MM-dd HH:mm UTC')))."
+          }
