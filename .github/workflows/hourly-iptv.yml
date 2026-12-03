@@ -514,23 +514,23 @@ jobs:
                           $directorStr = "$chTitle Broadcast Operations"
 
                           $prWriter.WriteStartElement("programme")
-                          $prWriter.WriteAttributeString("start", $startXml)
-                          $prWriter.WriteAttributeString("stop", $stopXml)
-                          $prWriter.WriteAttributeString("channel", $cid)
+                          $prWriter.WriteAttributeString("start", ([string]($startXml)))
+                          $prWriter.WriteAttributeString("stop", ([string]($stopXml)))
+                          $prWriter.WriteAttributeString("channel", ([string]($cid)))
 
                           $prWriter.WriteStartElement("title")
-                          $prWriter.WriteAttributeString("lang", "en")
-                          $prWriter.WriteString($slotTitle)
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]($slotTitle)))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("sub-title")
-                          $prWriter.WriteAttributeString("lang", "en")
-                          $prWriter.WriteString($subTitle)
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]($subTitle)))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("desc")
-                          $prWriter.WriteAttributeString("lang", "en")
-                          $prWriter.WriteString($descStr)
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]($descStr)))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("credits")
@@ -539,40 +539,40 @@ jobs:
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("category")
-                          $prWriter.WriteAttributeString("lang", "en")
-                          $prWriter.WriteString("Live TV")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]("Live TV")))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("category")
-                          $prWriter.WriteAttributeString("lang", "en")
-                          $prWriter.WriteString("General Entertainment")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]("General Entertainment")))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("language")
-                          $prWriter.WriteAttributeString("lang", "en")
-                          $prWriter.WriteString("en")
+                          $prWriter.WriteAttributeString("lang", ([string]("en")))
+                          $prWriter.WriteString(([string]("en")))
                           $prWriter.WriteEndElement()
 
                           if (-not [string]::IsNullOrWhiteSpace($chLogo)) {
                               $prWriter.WriteStartElement("icon")
-                              $prWriter.WriteAttributeString("src", $chLogo)
+                              $prWriter.WriteAttributeString("src", ([string]($chLogo)))
                               $prWriter.WriteEndElement()
                           }
 
                           $prWriter.WriteStartElement("episode-num")
-                          $prWriter.WriteAttributeString("system", "xmltv_ns")
-                          $prWriter.WriteString($xmltvNs)
+                          $prWriter.WriteAttributeString("system", ([string]("xmltv_ns")))
+                          $prWriter.WriteString(([string]($xmltvNs)))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteStartElement("episode-num")
-                          $prWriter.WriteAttributeString("system", "onscreen")
-                          $prWriter.WriteString($onscreenEp)
+                          $prWriter.WriteAttributeString("system", ([string]("onscreen")))
+                          $prWriter.WriteString(([string]($onscreenEp)))
                           $prWriter.WriteEndElement()
 
                           $prWriter.WriteElementString("date", $yearStr)
 
                           $prWriter.WriteStartElement("rating")
-                          $prWriter.WriteAttributeString("system", "MDA")
+                          $prWriter.WriteAttributeString("system", ([string]("MDA")))
                           $prWriter.WriteElementString("value", "PG13")
                           $prWriter.WriteEndElement()
 
