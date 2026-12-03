@@ -308,7 +308,7 @@ jobs:
           $tmpPlOut = "/tmp/merged_pl_new.m3u"
           $m3uWriter = New-Object System.IO.StreamWriter($tmpPlOut, $false, $utf8NoBom, 65536)
           try {
-              $m3uWriter.Write("#EXTM3U`n")
+              $m3uWriter.Write("#EXTM3U url-tvg=""https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/iptv-data/merged_epg.xml"" x-tvg-url=""https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/iptv-data/merged_epg.xml""`n")
               foreach ($item in $sortedEntries) {
                   $m3uWriter.WriteLine($item.ExtInf)
                   $m3uWriter.WriteLine($item.Url)
