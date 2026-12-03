@@ -337,6 +337,7 @@ jobs:
           $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
           $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
           $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
+          $xmlWriterSettings.ConformanceLevel = [System.Xml.ConformanceLevel]::Fragment
           $prWriter = [System.Xml.XmlWriter]::Create($tmpProgrammesOut, $xmlWriterSettings)
 
           $seenChannels = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
@@ -349,7 +350,7 @@ jobs:
           $expiredSkipped = 0
           $channelCount = 0
           $maxProgrammeBlocks = 200000
-          $maxFeedProgrammes = 82000
+          $maxFeedProgrammes = 78000
           $epgIdx = 0
 
           $xmlSettings = New-Object System.Xml.XmlReaderSettings
