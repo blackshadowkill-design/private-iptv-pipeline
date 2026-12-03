@@ -513,7 +513,7 @@ jobs:
                           $actorStr = "$chTitle Presenters"
                           $directorStr = "$chTitle Broadcast Operations"
 
-                          $prWriter.WriteStartElement("programme")
+                          if ($prWriter -and $prWriter.WriteState -ne [System.Xml.WriteState]::Closed) { try { $prWriter.WriteStartElement("programme")
                           $prWriter.WriteAttributeString("start", ([string]($startXml)))
                           $prWriter.WriteAttributeString("stop", ([string]($stopXml)))
                           $prWriter.WriteAttributeString("channel", ([string]($cid)))
@@ -521,7 +521,7 @@ jobs:
                           $prWriter.WriteStartElement("title")
                           $prWriter.WriteAttributeString("lang", ([string]("en")))
                           $prWriter.WriteString(([string]($slotTitle)))
-                          $prWriter.WriteEndElement()
+                          $prWriter.WriteEndElement() } catch { Log "  WARN [SELF-HEAL] Skipped programme block: $($_.Exception.Message)" } }
 
                           $prWriter.WriteStartElement("sub-title")
                           $prWriter.WriteAttributeString("lang", ([string]("en")))
