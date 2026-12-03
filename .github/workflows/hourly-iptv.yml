@@ -43,6 +43,7 @@ jobs:
           DATA_BRANCH: "iptv-data"
         run: |
           $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
           $maxBuildSeconds = 360
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -632,6 +633,7 @@ jobs:
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
           if ([string]::IsNullOrWhiteSpace($env:RECORD_STREAM_URL) -or [string]::IsNullOrWhiteSpace($env:RCLONE_CONF_B64) -or [string]::IsNullOrWhiteSpace($env:GDRIVE_FOLDER_ID)) {
               Write-Host "Recording or Google Drive secrets not configured; skipping clip upload."
               exit 0
@@ -688,6 +690,7 @@ jobs:
           GH_TOKEN: "${{ github.token }}"
         run: |
           $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
           $hbPath = ".github/main-heartbeat.txt"
           $nowUtc = [DateTime]::UtcNow
           $shouldUpdate = $true
@@ -725,6 +728,7 @@ jobs:
           GH_TOKEN: "${{ github.token }}"
         run: |
           $ErrorActionPreference = "Stop"
+          $PSDefaultParameterValues['*:TimeoutSec'] = 30
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
