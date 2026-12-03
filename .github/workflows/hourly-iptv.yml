@@ -721,7 +721,6 @@ jobs:
               git push -q origin "HEAD:refs/heads/$($env:MAIN_BRANCH)"
               Write-Host "Heartbeat updated on main ($($nowUtc.ToString('yyyy-MM-dd HH:mm UTC')))."
           }
-
 # === BEGIN AUTO ROTATING EPG & 100% FALLBACK ===
       - name: Rotate M3U EPG URLs and populate rich programme entries for all channels
         shell: pwsh
@@ -1459,6 +1458,7 @@ jobs:
               Write-Host "Heartbeat updated on main ($($nowUtc.ToString('yyyy-MM-dd HH:mm UTC')))."
           }
 
+
       - name: Publish clean snapshot to iptv-data branch with 50MB safeguard
         shell: pwsh
         env:
@@ -1511,7 +1511,8 @@ jobs:
               git remote remove origin 2>$null
               Pop-Location
               Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
-          } }
+          }
+ }
           foreach ($dir in $outDirs) {
             $plFile = Join-Path $dir "merged_playlist.m3u"
             $epgFile = Join-Path $dir "merged_epg.xml"
@@ -1593,6 +1594,7 @@ jobs:
 
             $upd = $epgRaw
             if ($addChan.Length -gt 0) { $upd = [regex]::Replace($upd, '(?i)(<tv\b[^>]*>)', ('
+
       - name: Publish clean snapshot to iptv-data branch with 50MB safeguard' + "`n" + $addChan.ToString().TrimEnd("`r","`n")), 1) }
             if ($addProg.Length -gt 0) { $upd = [regex]::Replace($upd, '(?i)</tv>\s*
         shell: pwsh
@@ -1646,13 +1648,15 @@ jobs:
               git remote remove origin 2>$null
               Pop-Location
               Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
-          }, ($addProg.ToString() + "</tv>`n")) }
+          }
+, ($addProg.ToString() + "</tv>`n")) }
             $null = [xml]$upd
             [System.IO.File]::WriteAllText($epgFile, $upd, (New-Object System.Text.UTF8Encoding($false)))
             Write-Host "Updated $plFile and $epgFile ($cbTag)"
             break
           }
 # === END AUTO ROTATING EPG & 100% FALLBACK ===
+
 
       - name: Publish clean snapshot to iptv-data branch with 50MB safeguard
         shell: pwsh
