@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Stream 0-100% Buffer Meter</title>
+<style>body{font-family:sans-serif;max-width:720px;margin:40px auto;padding:0 16px;background:#111;color:#eee}input,button{padding:10px;font-size:14px}input{width:70%}button{cursor:pointer}.bar-wrap{width:100%;background:#2b2b2b;border-radius:6px;overflow:hidden;height:28px;margin:16px 0}.bar{height:100%;width:0%;background:#22c55e;transition:width .2s}</style>
+</head>
+<body>
+<h2>Stream Buffer Percentage (0% - 100%)</h2>
+<div><input id="u" placeholder="Enter stream URL (.m3u8 / .mp4 / stream)" /><button onclick="startBuf()">Buffer 100%</button></div>
+<div class="bar-wrap"><div id="bar" class="bar"></div></div>
+<div id="pct">0.0% buffered</div>
+<video id="v" controls style="width:100%;margin-top:16px;background:#000"></video>
+<script>
+async function startBuf(){
+ const url=document.getElementById('u').value.trim(); if(!url)return;
+ const bar=document.getElementById('bar'), pctEl=document.getElementById('pct'), vid=document.getElementById('v');
+ const targetBytes=20*1024*1024; let got=0; const chunks=[];
+ pctEl.textContent="0.0% buffered"; bar.style.width="0%";
+ try{
+  const r=await fetch(url); const rd=r.body.getReader();
+  while(got<targetBytes){
+   const {done,value}=await rd.read(); if(done)break;
+   chunks.push(value); got+=value.length;
+   const pct=Math.min(100,(got/targetBytes)*100);
+   bar.style.width=pct.toFixed(1)+"%"; pctEl.textContent=pct.toFixed(1)+"% buffered ("+(got/1048576).toFixed(1)+" MB)";
+  }
+  bar.style.width="100%"; pctEl.textContent="100.0% buffered - Ready";
+  vid.src=URL.createObjectURL(new Blob(chunks));
+ }catch(e){ pctEl.textContent="Buffer error / CORS or stream restriction: "+e.message; }
+}
+</script>
+</body>
+</html>
