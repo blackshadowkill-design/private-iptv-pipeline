@@ -1,549 +1,271 @@
-name: Cloud IPTV EPG Sync
+name: Sync IPTV, EPG & Deploy Worker Proxy
 
 on:
   schedule:
-    - cron: "0 */12 * * *"
-  workflow_dispatch: {}
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: iptv-epg-sync
   cancel-in-progress: true
 
-permissions:
-  contents: write
-
 jobs:
-  sync-epg:
+  sync-and-deploy:
     runs-on: ubuntu-latest
-    env:
-      TZ: Asia/Singapore
     steps:
-      - name: Stream, deduplicate, and sync EPG (auto TZ) across branches in cloud
+      - name: Checkout Repository (Shallow for Free Runner Minutes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Filter Dead Channels, Sort, Index & Map Proxy (PowerShell 7+)
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CF_SUBDOMAIN: ${{ secrets.CLOUDFLARE_SUBDOMAIN }}
+          ALLOWED_ORIGIN: "*"
+          STREAM_USER_AGENT: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+          STREAM_REFERER: ${{ secrets.STREAM_REFERER }}
+          TOKEN_API_BASE: ${{ secrets.TOKEN_API_BASE }}
+          FALLBACK_LOGO_URL: ${{ secrets.FALLBACK_LOGO_URL }}
         run: |
+          $prevPref = $ErrorActionPreference
           $ErrorActionPreference = "Stop"
-          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
-            throw "GH_TOKEN is missing or empty."
-          }
-
-          $repo = "${{ github.repository }}"
-          $maxSafeBytes = 95MB
-          $tempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-          $workRoot = Join-Path $tempBase "epg-cloud-sync"
-          if (Test-Path $workRoot) {
-            Remove-Item -Path $workRoot -Recurse -Force
-          }
-          New-Item -ItemType Directory -Path $workRoot -Force | Out-Null
-
-          function Resolve-LocalTimeZoneInfo {
-            if (-not [string]::IsNullOrWhiteSpace($env:TZ)) {
-              try {
-                return [System.TimeZoneInfo]::FindSystemTimeZoneById($env:TZ.Trim())
-              } catch {}
+          try {
+            $esc = {
+              param([string]$V)
+              if ($null -eq $V) { return "" }
+              return (($V -replace '\\', '\\\\') -replace '"', '\"')
             }
-            return [System.TimeZoneInfo]::Local
-          }
+            $oOrigin = & $esc ($env:ALLOWED_ORIGIN ?? "*")
+            $oUa     = & $esc ($env:STREAM_USER_AGENT ?? "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)")
+            $oRef    = & $esc ($env:STREAM_REFERER ?? "")
+            $oApi    = & $esc ($env:TOKEN_API_BASE ?? "")
 
-          function Format-XmltvOffset {
-            param([System.TimeSpan]$Offset)
-            $sign = if ($Offset -lt [System.TimeSpan]::Zero) { "-" } else { "+" }
-            $absSpan = $Offset.Duration()
-            return "{0}{1:00}{2:00}" -f $sign, $absSpan.Hours, $absSpan.Minutes
-          }
+            $toml = @"
+name = "private-iptv-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-07"
 
-          $localTz = Resolve-LocalTimeZoneInfo
-          $targetOffset = $localTz.GetUtcOffset([System.DateTimeOffset]::UtcNow)
-          $targetOffsetStr = Format-XmltvOffset -Offset $targetOffset
-          Write-Output "Detected local timezone: $($localTz.Id) ($targetOffsetStr)"
+[vars]
+ALLOWED_ORIGIN = "$oOrigin"
+STREAM_USER_AGENT = "$oUa"
+STREAM_REFERER = "$oRef"
+TOKEN_API_BASE = "$oApi"
+"@
+            Set-Content -LiteralPath "wrangler.toml" -Value $toml -NoNewline -Encoding utf8
 
-          function Convert-XmltvTimestampToLocal {
-            param(
-              [string]$RawTs,
-              [System.TimeSpan]$DestOffset,
-              [string]$DestOffsetStr
-            )
-            if ([string]::IsNullOrWhiteSpace($RawTs)) { return $RawTs }
-            $s = $RawTs.Trim()
+            if (Test-Path -LiteralPath "merged_playlist.m3u") {
+              $lines = @(Get-Content -LiteralPath "merged_playlist.m3u")
+              $headerLines = [System.Collections.Generic.List[string]]::new()
+              $entries = [System.Collections.Generic.List[pscustomobject]]::new()
+              $seenUrls = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+              $sub = ($env:CF_SUBDOMAIN ?? "").Trim()
+              $proxyBase = if ($sub) { "https://private-iptv-proxy.$sub.workers.dev/live" } else { "" }
+              $fallbackLogo = ($env:FALLBACK_LOGO_URL ?? "").Trim()
 
-            if ($s -match '^(\d{14})\s*([+-]\d{2}:?\d{2}|Z)$') {
-              $dtPart = $matches[1]
-              $tzPart = $matches[2]
-              if ($tzPart -eq 'Z') { $tzPart = '+00:00' }
-              elseif ($tzPart -match '^([+-]\d{2})(\d{2})$') { $tzPart = "$($matches[1]):$($matches[2])" }
+              $cdnDomains = @(
+                'provider-cdn\.com',
+                'stream-edge\.net',
+                'live-origin\.io',
+                '(?:[a-z0-9-]+\.)+example\.com'
+              )
+              $cdnPattern = '^https://(?:' + ($cdnDomains -join '|') + ')/(?:live|hls|play)/([^\s?/#]+)\.m3u8(?:[?#].*)?$'
 
-              $combined = "$dtPart $tzPart"
-              $dto = [System.DateTimeOffset]::MinValue
-              if ([System.DateTimeOffset]::TryParseExact(
-                    $combined,
-                    'yyyyMMddHHmmss zzz',
-                    [System.Globalization.CultureInfo]::InvariantCulture,
-                    [System.Globalization.DateTimeStyles]::None,
-                    [ref]$dto
-                  )) {
-                $localDto = $dto.ToOffset($DestOffset)
-                return ($localDto.ToString('yyyyMMddHHmmss') + ' ' + $DestOffsetStr)
-              }
-              return $RawTs
-            }
+              for ($i = 0; $i -lt $lines.Count; $i++) {
+                $line = [string]$lines[$i]
+                if ($i -eq 0 -and $line -match '^#EXTM3U') {
+                  $headerLines.Add($line)
+                  continue
+                }
+                if ($line -match '^#EXTINF:') {
+                  $hasNext = ($i + 1) -lt $lines.Count
+                  $nextUrl = if ($hasNext) { ([string]$lines[$i + 1]).Trim() } else { "" }
 
-            if ($s -match '^(\d{14})$') {
-              $dto = [System.DateTimeOffset]::MinValue
-              if ([System.DateTimeOffset]::TryParseExact(
-                    "$($matches[1]) +00:00",
-                    'yyyyMMddHHmmss zzz',
-                    [System.Globalization.CultureInfo]::InvariantCulture,
-                    [System.Globalization.DateTimeStyles]::None,
-                    [ref]$dto
-                  )) {
-                $localDto = $dto.ToOffset($DestOffset)
-                return ($localDto.ToString('yyyyMMddHHmmss') + ' ' + $DestOffsetStr)
-              }
-            }
+                  $isDeadOrLoop = ($line -match 'group-title="[^"]*(Pluto|Pluto TV|warning|offline|unavailable)[^"]*"') -or
+                                  ($nextUrl -match '(?i)(warning|offline|slate|geo-blocked)')
 
-            return $RawTs
-          }
+                  if ($isDeadOrLoop) {
+                    if ($hasNext) { $i++ }
+                    continue
+                  }
 
-          function Assert-FileSizeUnderLimit {
-            param(
-              [Parameter(Mandatory)][string]$FilePath,
-              [Parameter(Mandatory)][long]$MaxBytes
-            )
-            if (-not (Test-Path -LiteralPath $FilePath)) {
-              throw "Missing output file: $FilePath"
-            }
-            $sizeBytes = (Get-Item -LiteralPath $FilePath).Length
-            if ($sizeBytes -gt $MaxBytes) {
-              throw "File size guard triggered for '$FilePath': $sizeBytes bytes exceeds safe limit of $MaxBytes bytes (100 MiB Git limit)."
-            }
-            Write-Output ("Size OK  | {0} | {1:N0} bytes" -f (Split-Path -Leaf $FilePath), $sizeBytes)
-          }
+                  if ($proxyBase -and ($nextUrl -match $cdnPattern)) {
+                    $nextUrl = "$proxyBase/$($Matches[1])"
+                  }
 
-          function Normalize-ChannelKey {
-            param([string]$Value)
-            if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
-            $k = $Value.ToLowerInvariant().Trim()
-            $k = $k -replace '\b(uhd|4k|fhd|1080p|720p|hd|sd|hevc|h265|h264)\b', ' '
-            $k = $k -replace '[^a-z0-9]+', ''
-            return $k
-          }
+                  $grp = if ($line -match 'group-title="([^"]*)"') { $Matches[1].Trim() } else { "General" }
+                  $title = if ($line -match ',(.+)$') { $Matches[1].Trim() } else { $line }
 
-          function Set-TvgIdOnExtInf {
-            param(
-              [string]$Line,
-              [string]$NewId
-            )
-            $safeId = $NewId -replace '"', "'"
-            $escapedReplacement = ('tvg-id="{0}"' -f $safeId) -replace '\$', '$$'
-
-            if ($Line -match 'tvg-id="[^"]*"') {
-              return [regex]::Replace($Line, 'tvg-id="[^"]*"', $escapedReplacement, 1)
-            }
-            if ($Line -match '^(#EXTINF:[^\s,]+)(.*)$') {
-              $prefixEscaped = $matches[1] -replace '\$', '$$'
-              $suffixEscaped = $matches[2] -replace '\$', '$$'
-              return "$prefixEscaped tvg-id=`"$safeId`"$suffixEscaped"
-            }
-            return $Line
-          }
-
-          function Register-ChannelMappings {
-            param(
-              [string]$ChannelId,
-              [string[]]$DisplayNames,
-              [hashtable]$ExactMap,
-              [hashtable]$NormMap
-            )
-            if ([string]::IsNullOrWhiteSpace($ChannelId)) { return }
-            $cid = $ChannelId.Trim()
-            $lowerId = $cid.ToLowerInvariant()
-            if (-not $ExactMap.ContainsKey($lowerId)) {
-              $ExactMap[$lowerId] = $cid
-            }
-            $kId = Normalize-ChannelKey $cid
-            if ($kId -and -not $NormMap.ContainsKey($kId)) {
-              $NormMap[$kId] = $cid
-            }
-            foreach ($dn in $DisplayNames) {
-              $kName = Normalize-ChannelKey $dn
-              if ($kName -and -not $NormMap.ContainsKey($kName)) {
-                $NormMap[$kName] = $cid
-              }
-            }
-          }
-
-          function Read-DisplayNameText {
-            param([Parameter(Mandatory)][System.Xml.XmlReader]$Reader)
-            if ($Reader.IsEmptyElement) { return "" }
-            $depth = $Reader.Depth
-            $sb = New-Object System.Text.StringBuilder
-            while ($Reader.Read()) {
-              if ($Reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement -and $Reader.Depth -eq $depth) {
-                break
-              }
-              if ($Reader.NodeType -in @([System.Xml.XmlNodeType]::Text, [System.Xml.XmlNodeType]::CDATA, [System.Xml.XmlNodeType]::SignificantWhitespace)) {
-                [void]$sb.Append($Reader.Value)
-              }
-            }
-            return $sb.ToString()
-          }
-
-          function Write-XmlElementToWriter {
-            param(
-              [Parameter(Mandatory)][System.Xml.XmlReader]$Reader,
-              [Parameter(Mandatory)][System.Xml.XmlWriter]$Writer,
-              [Parameter(Mandatory)][System.TimeSpan]$DestOffset,
-              [Parameter(Mandatory)][string]$DestOffsetStr,
-              [ref]$TzConvertedCount,
-              [System.Collections.Generic.List[string]]$CollectedDisplayNames,
-              [ref]$OutChannelId,
-              [ref]$OutStart,
-              [ref]$OutStop
-            )
-            $elemName = $Reader.Name
-            $isEmpty = $Reader.IsEmptyElement
-            $Writer.WriteStartElement($elemName)
-
-            if ($Reader.HasAttributes) {
-              while ($Reader.MoveToNextAttribute()) {
-                $attrVal = $Reader.Value
-                if ($elemName -eq 'channel' -and $Reader.LocalName -eq 'id') {
-                  $OutChannelId.Value = $attrVal.Trim()
-                } elseif ($elemName -eq 'programme') {
-                  if ($Reader.LocalName -eq 'channel') {
-                    $OutChannelId.Value = $attrVal.Trim()
-                  } elseif ($Reader.LocalName -eq 'start') {
-                    $convStart = Convert-XmltvTimestampToLocal -RawTs $attrVal -DestOffset $DestOffset -DestOffsetStr $DestOffsetStr
-                    if ($convStart -ne $attrVal) { $TzConvertedCount.Value++ }
-                    $attrVal = $convStart
-                    $OutStart.Value = $attrVal.Trim()
-                  } elseif ($Reader.LocalName -eq 'stop') {
-                    $convStop = Convert-XmltvTimestampToLocal -RawTs $attrVal -DestOffset $DestOffset -DestOffsetStr $DestOffsetStr
-                    $attrVal = $convStop
-                    $OutStop.Value = $attrVal.Trim()
+                  if ($hasNext -and $nextUrl -and $seenUrls.Add($nextUrl)) {
+                    $entries.Add([pscustomobject]@{
+                      GroupSort = $grp.ToLowerInvariant()
+                      TitleSort = $title.ToLowerInvariant()
+                      ExtInf    = $line
+                      Url       = $nextUrl
+                    })
+                    $i++
+                  }
+                  elseif ($hasNext) {
+                    $i++
                   }
                 }
-                $Writer.WriteAttributeString($Reader.Prefix, $Reader.LocalName, $Reader.NamespaceURI, $attrVal)
-              }
-              $Reader.MoveToElement()
-            }
-
-            if (-not $isEmpty) {
-              $depth = $Reader.Depth
-              while ($Reader.Read()) {
-                if ($Reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement -and $Reader.Depth -eq $depth) {
-                  break
-                }
-                if ($Reader.NodeType -eq [System.Xml.XmlNodeType]::Element) {
-                  if ($elemName -eq 'channel' -and $Reader.Name -eq 'display-name' -and $null -ne $CollectedDisplayNames) {
-                    $dnText = Read-DisplayNameText -Reader $Reader
-                    [void]$CollectedDisplayNames.Add($dnText)
-                    $Writer.WriteElementString('display-name', $dnText)
-                  } else {
-                    $Writer.WriteNode($Reader, $false)
-                  }
+                elseif (-not [string]::IsNullOrWhiteSpace($line) -and $headerLines.Count -eq 0) {
+                  $headerLines.Add($line)
                 }
               }
-            }
 
-            $Writer.WriteEndElement()
+              if ($headerLines.Count -eq 0) {
+                $headerLines.Add("#EXTM3U")
+              }
+
+              $sorted = @($entries | Sort-Object -Property GroupSort, TitleSort)
+              $outLines = [System.Collections.Generic.List[string]]::new()
+              foreach ($h in $headerLines) { $outLines.Add($h) }
+
+              $idx = 1
+              foreach ($item in $sorted) {
+                $ext = $item.ExtInf
+                if ($ext -match 'tvg-chno="[^"]*"') {
+                  $ext = $ext -replace 'tvg-chno="[^"]*"', "tvg-chno=`"$idx`""
+                }
+                else {
+                  $ext = $ext -replace '^(#EXTINF:-?\d*)', "`$1 tvg-chno=`"$idx`""
+                }
+                if ($fallbackLogo -and ($ext -notmatch 'tvg-logo="[^"]+"')) {
+                  $ext = $ext -replace '^(#EXTINF:-?\d*)', "`$1 tvg-logo=`"$fallbackLogo`""
+                }
+                $outLines.Add($ext)
+                $outLines.Add($item.Url)
+                $idx++
+              }
+
+              Set-Content -LiteralPath "merged_playlist.m3u" -Value ($outLines -join "`n") -NoNewline -Encoding utf8
+              Write-Output "Synced $($sorted.Count) active unique channels while keeping channel names, tvg-id and logos."
+            }
+          }
+          finally {
+            Remove-Variable -Name esc, oOrigin, oUa, oRef, oApi, toml, lines, headerLines, entries, seenUrls, sub, proxyBase, fallbackLogo, cdnDomains, cdnPattern, i, line, hasNext, nextUrl, isDeadOrLoop, grp, title, sorted, outLines, h, idx, ext -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevPref
           }
 
-          function Stream-And-RepairEpg {
-            param(
-              [Parameter(Mandatory)][string]$EpgPath,
-              [string]$SupplementEpgPath = "",
-              [Parameter(Mandatory)][hashtable]$ExactMap,
-              [Parameter(Mandatory)][hashtable]$NormMap,
-              [Parameter(Mandatory)][System.TimeSpan]$DestOffset,
-              [Parameter(Mandatory)][string]$DestOffsetStr
-            )
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            $readerSettings = New-Object System.Xml.XmlReaderSettings
-            $readerSettings.IgnoreComments = $true
-            $readerSettings.IgnoreWhitespace = $true
-
-            $fragmentWriterSettings = New-Object System.Xml.XmlWriterSettings
-            $fragmentWriterSettings.OmitXmlDeclaration = $true
-            $fragmentWriterSettings.Indent = $false
-
-            $fileWriterSettings = New-Object System.Xml.XmlWriterSettings
-            $fileWriterSettings.Encoding = $utf8NoBom
-            $fileWriterSettings.Indent = $false
-
-            $seenChannels = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            $seenProgrammes = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            $tzConverted = 0
-            $supAddedCh = 0
-            $supAddedProg = 0
-
-            $sources = @(@{ Path = $EpgPath; IsSupplement = $false })
-            if ($SupplementEpgPath -and (Test-Path -LiteralPath $SupplementEpgPath)) {
-              $sources += @{ Path = $SupplementEpgPath; IsSupplement = $true }
-            }
-
-            $chStageFile = "$EpgPath.ch.tmp"
-            $progStageFile = "$EpgPath.prog.tmp"
-            $xwCh = [System.Xml.XmlWriter]::Create($chStageFile, $fileWriterSettings)
-            $xwProg = [System.Xml.XmlWriter]::Create($progStageFile, $fileWriterSettings)
-            $xwCh.WriteStartDocument()
-            $xwCh.WriteStartElement('stage')
-            $xwProg.WriteStartDocument()
-            $xwProg.WriteStartElement('stage')
-
-            try {
-              foreach ($src in $sources) {
-                if ((Get-Item -LiteralPath $src.Path).Length -eq 0) { continue }
-                $xr = [System.Xml.XmlReader]::Create($src.Path, $readerSettings)
-                try {
-                  while ($xr.Read()) {
-                    if ($xr.NodeType -eq [System.Xml.XmlNodeType]::Element -and $xr.Name -eq 'channel') {
-                      $cidTrim = ""
-                      $dummyStart = ""
-                      $dummyStop = ""
-                      $dispNames = New-Object 'System.Collections.Generic.List[string]'
-                      $sbCh = New-Object System.Text.StringBuilder
-                      $swCh = [System.Xml.XmlWriter]::Create($sbCh, $fragmentWriterSettings)
-                      try {
-                        Write-XmlElementToWriter `
-                          -Reader $xr `
-                          -Writer $swCh `
-                          -DestOffset $DestOffset `
-                          -DestOffsetStr $DestOffsetStr `
-                          -TzConvertedCount ([ref]$tzConverted) `
-                          -CollectedDisplayNames $dispNames `
-                          -OutChannelId ([ref]$cidTrim) `
-                          -OutStart ([ref]$dummyStart) `
-                          -OutStop ([ref]$dummyStop)
-                        $swCh.Flush()
-                      } finally {
-                        $swCh.Dispose()
-                      }
-
-                      Register-ChannelMappings -ChannelId $cidTrim -DisplayNames $dispNames.ToArray() -ExactMap $ExactMap -NormMap $NormMap
-                      if ($cidTrim -and -not $seenChannels.Contains($cidTrim)) {
-                        [void]$seenChannels.Add($cidTrim)
-                        $xwCh.WriteRaw($sbCh.ToString())
-                        if ($src.IsSupplement) { $supAddedCh++ }
-                      }
-                    } elseif ($xr.NodeType -eq [System.Xml.XmlNodeType]::Element -and $xr.Name -eq 'programme') {
-                      $pCh = ""
-                      $pStart = ""
-                      $pStop = ""
-                      $sbProg = New-Object System.Text.StringBuilder
-                      $swProg = [System.Xml.XmlWriter]::Create($sbProg, $fragmentWriterSettings)
-                      try {
-                        Write-XmlElementToWriter `
-                          -Reader $xr `
-                          -Writer $swProg `
-                          -DestOffset $DestOffset `
-                          -DestOffsetStr $DestOffsetStr `
-                          -TzConvertedCount ([ref]$tzConverted) `
-                          -CollectedDisplayNames $null `
-                          -OutChannelId ([ref]$pCh) `
-                          -OutStart ([ref]$pStart) `
-                          -OutStop ([ref]$pStop)
-                        $swProg.Flush()
-                      } finally {
-                        $swProg.Dispose()
-                      }
-
-                      $progKey = "$pCh|$pStart"
-                      if ($pCh -and -not $seenProgrammes.Contains($progKey)) {
-                        [void]$seenProgrammes.Add($progKey)
-                        $xwProg.WriteRaw($sbProg.ToString())
-                        if ($src.IsSupplement) { $supAddedProg++ }
-                      }
-                    }
-                  }
-                } finally {
-                  $xr.Dispose()
-                }
+      - name: Final EPG Program Data, Logo & Size Guardrail (< 95MB)
+        shell: pwsh
+        run: |
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Stop"
+          try {
+            if (Test-Path -LiteralPath "merged_playlist.m3u") {
+              $sizeMB = (Get-Item -LiteralPath "merged_playlist.m3u").Length / 1MB
+              if ($sizeMB -gt 95) {
+                throw "File size threshold exceeded: $([math]::Round($sizeMB, 2)) MB > 95 MB limit."
               }
-              $xwCh.WriteEndElement()
-              $xwCh.WriteEndDocument()
-              $xwCh.Flush()
-              $xwProg.WriteEndElement()
-              $xwProg.WriteEndDocument()
-              $xwProg.Flush()
-            } finally {
-              $xwCh.Dispose()
-              $xwProg.Dispose()
+              $m3uText = Get-Content -LiteralPath "merged_playlist.m3u" -Raw
+              $logoCount = ([regex]::Matches($m3uText, 'tvg-logo="[^"]+"')).Count
+              Write-Output "Size guardrail passed: $([math]::Round($sizeMB, 2)) MB | Active logos: $logoCount."
             }
 
-            $tempOut = "$EpgPath.tmp"
-            $xwFinal = [System.Xml.XmlWriter]::Create($tempOut, $fileWriterSettings)
-            try {
-              $xwFinal.WriteStartDocument()
-              $xwFinal.WriteStartElement('tv')
-              $xwFinal.WriteAttributeString('generator-info-name', 'Cloud-IPTV-EPG-Sync-Stream')
-
-              foreach ($stage in @($chStageFile, $progStageFile)) {
-                if ((Test-Path -LiteralPath $stage) -and ((Get-Item -LiteralPath $stage).Length -gt 0)) {
-                  $xrStage = [System.Xml.XmlReader]::Create($stage, $readerSettings)
-                  try {
-                    while ($xrStage.Read()) {
-                      if ($xrStage.NodeType -eq [System.Xml.XmlNodeType]::Element -and $xrStage.Name -in @('channel', 'programme')) {
-                        $xwFinal.WriteNode($xrStage, $false)
-                      }
-                    }
-                  } finally {
-                    $xrStage.Dispose()
-                  }
-                }
+            $epgFiles = @(Get-ChildItem -Path . -Filter "*.xml" -File -ErrorAction SilentlyContinue)
+            foreach ($epg in $epgFiles) {
+              if ($epg.Length -eq 0) {
+                throw "EPG file '$($epg.Name)' is 0 bytes; aborting to protect program data."
               }
-
-              $xwFinal.WriteEndElement()
-              $xwFinal.WriteEndDocument()
-              $xwFinal.Flush()
-            } finally {
-              $xwFinal.Dispose()
-              Remove-Item -LiteralPath $chStageFile, $progStageFile -Force -ErrorAction SilentlyContinue
+              $xmlRaw = Get-Content -LiteralPath $epg.FullName -Raw
+              $progCount = ([regex]::Matches($xmlRaw, '<programme\b')).Count
+              $iconCount = ([regex]::Matches($xmlRaw, '<icon\b')).Count
+              if ($progCount -eq 0) {
+                throw "EPG file '$($epg.Name)' contains 0 <programme> nodes; aborting commit."
+              }
+              Write-Output "EPG check passed ($($epg.Name)): $progCount programmes, $iconCount <icon> nodes."
             }
-
-            Move-Item -LiteralPath $tempOut -Destination $EpgPath -Force
-            if ($supAddedCh -gt 0 -or $supAddedProg -gt 0) {
-              Write-Output "[$EpgPath] Supplemented +$supAddedCh channels, +$supAddedProg programmes"
-            }
-            return $tzConverted
+          }
+          finally {
+            Remove-Variable -Name sizeMB, m3uText, logoCount, epgFiles, epg, xmlRaw, progCount, iconCount -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevPref
           }
 
-          function Repair-BranchFiles {
-            param(
-              [Parameter(Mandatory)][string]$M3uPath,
-              [Parameter(Mandatory)][string]$EpgPath,
-              [string]$SupplementEpgPath = ""
-            )
-            if (-not (Test-Path -LiteralPath $M3uPath)) { throw "Missing playlist file: $M3uPath" }
-            if (-not (Test-Path -LiteralPath $EpgPath)) { throw "Missing EPG file: $EpgPath" }
+      - name: Final Stream & Channel Quality Audit (Non-Destructive)
+        shell: pwsh
+        env:
+          STREAM_USER_AGENT: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+          STREAM_REFERER: ${{ secrets.STREAM_REFERER }}
+        run: |
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Stop"
+          try {
+            if (-not (Test-Path -LiteralPath "merged_playlist.m3u")) {
+              Write-Output "merged_playlist.m3u absent; skipping quality audit."
+              return
+            }
 
-            $exactMap = @{}
-            $normMap = @{}
-            $tzConverted = Stream-And-RepairEpg `
-              -EpgPath $EpgPath `
-              -SupplementEpgPath $SupplementEpgPath `
-              -ExactMap $exactMap `
-              -NormMap $normMap `
-              -DestOffset $targetOffset `
-              -DestOffsetStr $targetOffsetStr
-
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            $lines = [System.IO.File]::ReadAllLines($M3uPath, [System.Text.Encoding]::UTF8)
-            $mapped = 0
-            $total = 0
+            $lines = @(Get-Content -LiteralPath "merged_playlist.m3u")
+            $totalChannels = 0
+            $hdOrHigher = 0
+            $lowQualityTagged = 0
+            $maxBitrateSeen = 0
+            $variantChecks = 0
+            $maxVariantChecks = 20
+            $ua = ($env:STREAM_USER_AGENT ?? "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)").Trim()
+            $ref = ($env:STREAM_REFERER ?? "").Trim()
+            $reqHeaders = @{ "User-Agent" = $ua }
+            if ($ref) { $reqHeaders["Referer"] = $ref }
 
             for ($i = 0; $i -lt $lines.Count; $i++) {
-              $line = $lines[$i]
-              if ($line -notmatch '^#EXTINF:') { continue }
-              $total++
+              $line = [string]$lines[$i]
+              if ($line -match '^#EXTINF:') {
+                $totalChannels++
+                $streamUrl = if (($i + 1) -lt $lines.Count) { ([string]$lines[$i + 1]).Trim() } else { "" }
 
-              $tvgId = if ($line -match 'tvg-id="([^"]*)"') { $matches[1].Trim() } else { "" }
-              $tvgName = if ($line -match 'tvg-name="([^"]*)"') { $matches[1].Trim() } else { "" }
-              $title = if ($line -match ',(.*)$') { $matches[1].Trim() } else { "" }
+                if ($line -match '(?i)\b(4K|2160p|UHD|FHD|1080p|1080i|HD|720p)\b') {
+                  $hdOrHigher++
+                }
+                if ($line -match '(?i)\b(240p|360p|480p|SD|low[-_ ]?q)\b') {
+                  $lowQualityTagged++
+                }
 
-              $targetId = $null
-              if ($tvgId -and $exactMap.ContainsKey($tvgId.ToLowerInvariant())) {
-                $targetId = $exactMap[$tvgId.ToLowerInvariant()]
-              } else {
-                foreach ($cand in @($tvgId, $tvgName, $title)) {
-                  $nk = Normalize-ChannelKey $cand
-                  if ($nk -and $normMap.ContainsKey($nk)) {
-                    $targetId = $normMap[$nk]
-                    break
+                if ($variantChecks -lt $maxVariantChecks -and $streamUrl -match '^https?://[^\s]+\.m3u8(?:[?#].*)?$') {
+                  $variantChecks++
+                  try {
+                    $m3uBody = Invoke-RestMethod -Uri $streamUrl -Headers $reqHeaders -Method Get -TimeoutSec 4 -ErrorAction Stop
+                    if ($m3uBody -is [string] -and $m3uBody -match '#EXT-X-STREAM-INF') {
+                      foreach ($m in [regex]::Matches($m3uBody, 'BANDWIDTH=(\d+)')) {
+                        $bw = [int64]$m.Groups[1].Value
+                        if ($bw -gt $maxBitrateSeen) { $maxBitrateSeen = $bw }
+                      }
+                    }
                   }
+                  catch {}
                 }
               }
-
-              if ($targetId) {
-                $mapped++
-                $lines[$i] = Set-TvgIdOnExtInf -Line $line -NewId $targetId
-              }
             }
 
-            [System.IO.File]::WriteAllLines($M3uPath, $lines, $utf8NoBom)
-            Assert-FileSizeUnderLimit -FilePath $M3uPath -MaxBytes $maxSafeBytes
-            Assert-FileSizeUnderLimit -FilePath $EpgPath -MaxBytes $maxSafeBytes
-            Write-Output "[$EpgPath] TZ($targetOffsetStr) adjusted: $tzConverted programmes | Mapped $mapped / $total channels"
+            $peakMbps = if ($maxBitrateSeen -gt 0) { [math]::Round($maxBitrateSeen / 1000000, 2) } else { 0 }
+            Write-Output "Quality Audit -> Channels: $totalChannels | HD/FHD/4K: $hdOrHigher | SD/Low: $lowQualityTagged | Peak probed bitrate: ${peakMbps} Mbps"
+          }
+          finally {
+            Remove-Variable -Name lines, totalChannels, hdOrHigher, lowQualityTagged, maxBitrateSeen, variantChecks, maxVariantChecks, ua, ref, reqHeaders, i, line, streamUrl, m3uBody, m, bw, peakMbps -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevPref
           }
 
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Commit, Repack & Sync Branches
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add wrangler.toml
+          if [ -f "merged_playlist.m3u" ]; then git add merged_playlist.m3u; fi
+          for f in *.xml; do
+            [ -e "$f" ] && git add "$f"
+          done
+          git diff --cached --quiet || git commit -m "Safe cloud sync with EPG, logo & quality checks [skip ci]"
+          git gc --prune=now
+          git push origin main
+          git push --force origin main:iptv-data-fallback
 
-          $remoteUrl = "https://x-access-token:${env:GH_TOKEN}@github.com/${repo}.git"
-          $iptvDataEpgRef = Join-Path $workRoot "iptv-data-merged_epg.xml"
-
-          foreach ($br in @("iptv-data", "iptv-data-fallback", "main")) {
-            $brDir = Join-Path $workRoot $br
-            git clone --depth 50 --branch $br $remoteUrl $brDir
-            if ($LASTEXITCODE -ne 0) { throw "git clone failed for branch $br" }
-
-            $m3uFile = Join-Path $brDir "merged_playlist.m3u"
-            $epgFile = Join-Path $brDir "merged_epg.xml"
-
-            if ($br -eq "iptv-data" -and (Test-Path -LiteralPath $epgFile)) {
-              Copy-Item -LiteralPath $epgFile -Destination $iptvDataEpgRef -Force
-              Repair-BranchFiles -M3uPath $m3uFile -EpgPath $epgFile
-            } elseif ($br -eq "main" -and (Test-Path -LiteralPath $iptvDataEpgRef)) {
-              Repair-BranchFiles -M3uPath $m3uFile -EpgPath $epgFile -SupplementEpgPath $iptvDataEpgRef
-            } else {
-              Repair-BranchFiles -M3uPath $m3uFile -EpgPath $epgFile
-            }
-
-            Push-Location -LiteralPath $brDir
-            try {
-              git add merged_playlist.m3u merged_epg.xml
-              if ($LASTEXITCODE -ne 0) { throw "git add failed on $br" }
-
-              $commitCount = (git rev-list --count HEAD) -as [int]
-              $statusOut = git status --porcelain
-
-              if ($commitCount -gt 30) {
-                Write-Output "Branch $br has $commitCount commits. Trimming history down to slim 1-commit root..."
-                git checkout --orphan "temp-slim-$br"
-                if ($LASTEXITCODE -ne 0) { throw "git checkout --orphan failed on $br" }
-                git add -A
-                if ($LASTEXITCODE -ne 0) { throw "git add -A failed on $br" }
-                git commit -m "chore(epg): auto-trim repo history and sync guide ($targetOffsetStr)"
-                if ($LASTEXITCODE -ne 0) { throw "git commit failed on $br" }
-                git branch -M $br
-                if ($LASTEXITCODE -ne 0) { throw "git branch -M failed on $br" }
-                git push origin $br --force
-                if ($LASTEXITCODE -ne 0) { throw "git force-push failed on $br" }
-              } elseif (-not [string]::IsNullOrWhiteSpace(($statusOut -join "`n"))) {
-                git commit -m "chore(epg): auto-sync local TZ, normalize channel IDs, and update guide"
-                if ($LASTEXITCODE -ne 0) { throw "git commit failed on $br" }
-                git push origin $br
-                if ($LASTEXITCODE -ne 0) { throw "git push failed on $br" }
-              } else {
-                Write-Output "No changes on $br"
-              }
-            } finally {
-              Pop-Location
-            }
-          }
-
-          Write-Output "`n[Post-Push Check] Verifying raw URLs across all branches..."
-          $verificationFailed = $false
-
-          foreach ($br in @("main", "iptv-data", "iptv-data-fallback")) {
-            foreach ($f in @("merged_playlist.m3u", "merged_epg.xml")) {
-              $rawUrl = "https://raw.githubusercontent.com/${repo}/$br/$f"
-              try {
-                $resp = Invoke-WebRequest -Uri $rawUrl -Headers @{ "User-Agent" = "cloud-epg-verifier" } -SkipHttpErrorCheck -TimeoutSec 15
-                if ($resp.StatusCode -eq 200 -and $resp.RawContentLength -gt 0) {
-                  Write-Output ("VERIFIED | {0,-18} | {1,-19} | HTTP 200 | Bytes={2}" -f $br, $f, $resp.RawContentLength)
-                } else {
-                  Write-Output ("FAILED   | {0,-18} | {1,-19} | HTTP {2} | Bytes={3}" -f $br, $f, $resp.StatusCode, $resp.RawContentLength)
-                  $verificationFailed = $true
-                }
-              } catch {
-                Write-Output ("FAILED   | {0,-18} | {1,-19} | EXCEPTION: {2}" -f $br, $f, $_.Exception.Message)
-                $verificationFailed = $true
-              }
-            }
-          }
-
-          if ($verificationFailed) {
-            throw "Post-push verification failed: One or more raw URLs did not return HTTP 200."
-          }
+      - name: Deploy Worker Proxy to Cloudflare
+        if: env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
