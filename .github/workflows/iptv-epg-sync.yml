@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg jq curl
           sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/* /tmp/*
 
-      - name: 2. Change-gated cloud sync (HQ video/audio + guaranteed EPG + dual-branch HA)
+      - name: 2. Strict no-repeat cloud sync (HQ video/audio + guaranteed EPG + dual-branch HA)
         id: sync_step
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,7 +35,7 @@ jobs:
             "Authorization"        = "Bearer " + $env:GH_TOKEN
             "Accept"               = "application/vnd.github+json"
             "X-GitHub-Api-Version" = "2022-11-28"
-            "User-Agent"           = "gha-iptv-cloud-sync/1.0"
+            "User-Agent"           = "gha-iptv-cloud-norepeat/1.0"
           }
           $repo = "https://api.github.com/repos/blackshadowkill-design/private-iptv-pipeline"
 
@@ -111,17 +111,20 @@ jobs:
             }
 
             $hasExistingProg = (-not [string]::IsNullOrWhiteSpace($ep)) -and ($ep -match "<programme\b")
-            $branchOutOfSync = (-not $fbHead) -or ($fbHead.sha -ne $s0)
+            $fbMissing = (-not $fbHead)
 
-            if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg) {
-              if ($branchOutOfSync) {
-                Sync-Ref "iptv-data-fallback" $s0
-                Set-StepSummary "updated" "Failover sync restored iptv-data-fallback to main ($($s0.Substring(0,7)))"
-                Write-Output "Synced iptv-data-fallback to main ($($s0.Substring(0,7)))"
-                exit 0
-              }
-              Set-StepSummary "unchanged" "No new M3U/M3U8 or EPG changes detected; branches in sync."
+            # Fast no-repeat exit when nothing changed and fallback branch already exists
+            if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg -and (-not $fbMissing)) {
+              Set-StepSummary "unchanged" "No new M3U/M3U8 or EPG changes; zero repetitive actions taken."
               Write-Output "No new M3U/M3U8 or EPG changes -> skipping tasks"
+              exit 0
+            }
+
+            # If only fallback branch is missing and data is already unchanged, create fallback ref without re-processing
+            if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg -and $fbMissing) {
+              Sync-Ref "iptv-data-fallback" $s0
+              Set-StepSummary "updated" "Initialized missing iptv-data-fallback branch at $($s0.Substring(0,7))"
+              Write-Output "Initialized missing iptv-data-fallback at $($s0.Substring(0,7))"
               exit 0
             }
 
@@ -236,7 +239,7 @@ jobs:
             $pids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             $nmap = @{}
             $em = 0
-            $epgUpdated = $false
+            $epgGenerated = $false
             $finalEpg = $ep
 
             if (-not [string]::IsNullOrWhiteSpace($ep)) {
@@ -329,7 +332,7 @@ jobs:
 
               [void]$sbEpg.AppendLine('</tv>')
               $finalEpg = $sbEpg.ToString()
-              $epgUpdated = $true
+              $epgGenerated = $true
               $sbEpg.Clear(); $sbEpg = $null; $seenEpgCh.Clear(); $seenEpgCh = $null
             }
 
@@ -376,8 +379,15 @@ jobs:
 
             $newPh = Get-Sha256 $outText
             $newEh = Get-Sha256 $finalEpg
-            $playlistChanged = ($newPh -ne $ph)
-            $epgChanged = ($newEh -ne $eh) -or $epgUpdated
+            $playlistChanged = ($newPh -ne $pph) -or ($newPh -ne $ph)
+            $epgChanged = ($newEh -ne $peh) -or ($newEh -ne $eh) -or $epgGenerated
+
+            # Avoid repetitive commit/blob writes if resulting output & EPG hashes match prior state
+            if ((-not $playlistChanged) -and (-not $epgChanged) -and (-not $fbMissing)) {
+              Set-StepSummary "unchanged" "Processed output unchanged from prior state; skipping commit."
+              Write-Output "Output hashes unchanged from prior state -> skipping commit"
+              exit 0
+            }
 
             $pb = Invoke-RestMethod -Method Post -Uri "$repo/git/blobs" -Headers $h `
               -Body (@{ content = [Convert]::ToBase64String($outBytes); encoding = "base64" } | ConvertTo-Json -Compress) `
@@ -412,7 +422,7 @@ jobs:
 
             $nc = Invoke-RestMethod -Method Post -Uri "$repo/git/commits" -Headers $h `
               -Body (@{
-                message = "Cloud IPTV sync: HQ media + EPG + dedup + HA [skip ci]"
+                message = "Cloud IPTV sync: changed data only + HQ + EPG + dedup [skip ci]"
                 tree    = $nt.sha
                 parents = @($s0)
               } | ConvertTo-Json -Compress) `
@@ -429,7 +439,7 @@ jobs:
             Write-Output "Completed -> $summary"
           } finally {
             $outText = $null; $outBytes = $null; $sb = $null; $finalEpg = $null; $entries = $null
-            Remove-Variable -Name h,repo,mainHead,fbHead,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,branchOutOfSync,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,infParams,bw,bwMatch,px,resMatch,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,idM,c0id,tiM,ti,tnM,tn,mk,ni,tiM2,rawT,escT,idM2,tvgI,slug,escId,d,cl,hu,cu,ikM,ik,rtM,rt,nt,dk,sizeMb,newPh,newEh,playlistChanged,epgChanged,pb,epb,sj,stb,nt,nc,summary -ErrorAction SilentlyContinue
+            Remove-Variable -Name h,repo,mainHead,fbHead,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,fbMissing,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,infParams,bw,bwMatch,px,resMatch,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,idM,c0id,tiM,ti,tnM,tn,mk,ni,tiM2,rawT,escT,idM2,tvgI,slug,escId,d,cl,hu,cu,ikM,ik,rtM,rt,nt,dk,sizeMb,newPh,newEh,playlistChanged,epgChanged,pb,epb,sj,stb,nt,nc,summary -ErrorAction SilentlyContinue
             [GC]::Collect(0, [GCCollectionMode]::Forced, $true)
           }
 
