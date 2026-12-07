@@ -1,0 +1,9 @@
+name = "private-iptv-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-07"
+
+[vars]
+ALLOWED_ORIGIN = "*"
+STREAM_USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+STREAM_REFERER = ""
+TOKEN_API_BASE = ""
