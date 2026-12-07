@@ -5,12 +5,17 @@ on:
     - cron: '0 */6 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: 1. Install ffmpeg/ffprobe & purge apt/temp cache
         run: |
@@ -22,13 +27,22 @@ jobs:
       - name: 2. Strict no-repeat cloud sync (HQ video/audio + guaranteed EPG + dual-branch HA)
         env:
           M3U_URL: ${{ secrets.M3U_URL }}
+        shell: pwsh
         run: |
-          curl -sSL "$M3U_URL" -o raw_playlist.m3u
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:M3U_URL)) {
+            throw "M3U_URL secret is empty or missing."
+          }
 
-          $playlistContent = Get-Content -Path "raw_playlist.m3u" -Raw
+          curl.exe -sSL $env:M3U_URL -o raw_playlist.m3u
+          if (-not (Test-Path -LiteralPath "raw_playlist.m3u") -or ((Get-Item -LiteralPath "raw_playlist.m3u").Length -eq 0)) {
+            throw "Downloaded raw_playlist.m3u is empty or missing."
+          }
+
+          $playlistContent = Get-Content -LiteralPath "raw_playlist.m3u" -Raw
           $extinfMatches = [regex]::Matches($playlistContent, '(?m)^#EXTINF:[^\r\n]*?,([^\r\n]+)')
 
-          $sb = [System.Text.StringBuilder]::new()
+          $sb = New-Object System.Text.StringBuilder
           [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
           [void]$sb.AppendLine('<!DOCTYPE tv SYSTEM "xmltv.dtd">')
           [void]$sb.AppendLine('<tv generator-info-name="IPTV Pipeline EPG Generator">')
@@ -37,47 +51,47 @@ jobs:
           $startTime = $now.AddHours(-12).ToString("yyyyMMddHH0000 +0000")
           $endTime   = $now.AddHours(36).ToString("yyyyMMddHH0000 +0000")
 
-          $processedIds = [System.Collections.Generic.HashSet[string]]::new()
+          $seenIds = @{}
 
           foreach ($m in $extinfMatches) {
-              $fullLine = $m.Value
-              $chTitle  = $m.Groups[1].Value.Trim()
+            $fullLine = $m.Value
+            $chTitle  = $m.Groups[1].Value.Trim()
 
-              $idMatch   = [regex]::Match($fullLine, 'tvg-id="([^"]*)"')
-              $nameMatch = [regex]::Match($fullLine, 'tvg-name="([^"]*)"')
+            $idMatch   = [regex]::Match($fullLine, 'tvg-id="([^"]*)"')
+            $nameMatch = [regex]::Match($fullLine, 'tvg-name="([^"]*)"')
 
-              $tvgId   = if ($idMatch.Success) { $idMatch.Groups[1].Value.Trim() } else { "" }
-              $tvgName = if ($nameMatch.Success) { $nameMatch.Groups[1].Value.Trim() } else { "" }
+            $tvgId   = if ($idMatch.Success) { $idMatch.Groups[1].Value.Trim() } else { "" }
+            $tvgName = if ($nameMatch.Success) { $nameMatch.Groups[1].Value.Trim() } else { "" }
 
-              $channelId = if (-not [string]::IsNullOrWhiteSpace($tvgId)) {
-                  $tvgId
-              } elseif (-not [string]::IsNullOrWhiteSpace($tvgName)) {
-                  $tvgName
-              } else {
-                  $chTitle
-              }
+            $channelId = if (-not [string]::IsNullOrWhiteSpace($tvgId)) {
+              $tvgId
+            } elseif (-not [string]::IsNullOrWhiteSpace($tvgName)) {
+              $tvgName
+            } else {
+              $chTitle
+            }
 
-              if ([string]::IsNullOrWhiteSpace($channelId) -or $processedIds.Contains($channelId)) { continue }
-              [void]$processedIds.Add($channelId)
+            if ([string]::IsNullOrWhiteSpace($channelId) -or $seenIds.ContainsKey($channelId)) {
+              continue
+            }
+            $seenIds[$channelId] = $true
 
-              $escId    = [System.Security.SecurityElement]::Escape($channelId)
-              $escTitle = [System.Security.SecurityElement]::Escape($chTitle)
+            $escId    = [System.Security.SecurityElement]::Escape($channelId)
+            $escTitle = [System.Security.SecurityElement]::Escape($chTitle)
 
-              [void]$sb.AppendLine("  <channel id=""$escId"">")
-              [void]$sb.AppendLine("    <display-name>$escTitle</display-name>")
-              [void]$sb.AppendLine("  </channel>")
+            [void]$sb.AppendLine("  <channel id=""$escId"">")
+            [void]$sb.AppendLine("    <display-name>$escTitle</display-name>")
+            [void]$sb.AppendLine("  </channel>")
 
-              [void]$sb.AppendLine("  <programme start=""$startTime"" stop=""$endTime"" channel=""$escId"">")
-              [void]$sb.AppendLine("    <title>$escTitle - Live Stream</title>")
-              [void]$sb.AppendLine("    <desc>Live 24/7 Broadcast</desc>")
-              [void]$sb.AppendLine("  </programme>")
+            [void]$sb.AppendLine("  <programme start=""$startTime"" stop=""$endTime"" channel=""$escId"">")
+            [void]$sb.AppendLine("    <title>$escTitle - Live Stream</title>")
+            [void]$sb.AppendLine("    <desc>Live 24/7 Broadcast</desc>")
+            [void]$sb.AppendLine("  </programme>")
           }
 
           [void]$sb.AppendLine('</tv>')
-          [System.IO.File]::WriteAllText("merged_epg.xml", $sb.ToString(), [System.Text.UTF8Encoding]::new($false))
-
-          Move-Item -Path "raw_playlist.m3u" -Destination "merged_playlist.m3u" -Force
-        shell: pwsh
+          [System.IO.File]::WriteAllText("merged_epg.xml", $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+          Move-Item -LiteralPath "raw_playlist.m3u" -Destination "merged_playlist.m3u" -Force
 
       - name: 3. Send Discord bot alert on update or failure
         if: always()
@@ -92,4 +106,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add merged_playlist.m3u merged_epg.xml 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "auto-sync: update EPG & playlist" && git push origin main && git push origin main:iptv-data-fallback --force)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "auto-sync: update EPG & playlist" && git push origin HEAD:main && git push origin HEAD:iptv-data-fallback --force)
