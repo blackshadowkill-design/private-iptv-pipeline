@@ -35,7 +35,7 @@ jobs:
             "Authorization"        = "Bearer " + $env:GH_TOKEN
             "Accept"               = "application/vnd.github+json"
             "X-GitHub-Api-Version" = "2022-11-28"
-            "User-Agent"           = "gha-iptv-cloud-norepeat/1.0"
+            "User-Agent"           = "gha-iptv-cloud-allinone/1.0"
           }
           $repo = "https://api.github.com/repos/blackshadowkill-design/private-iptv-pipeline"
 
@@ -113,14 +113,12 @@ jobs:
             $hasExistingProg = (-not [string]::IsNullOrWhiteSpace($ep)) -and ($ep -match "<programme\b")
             $fbMissing = (-not $fbHead)
 
-            # Fast no-repeat exit when nothing changed and fallback branch already exists
             if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg -and (-not $fbMissing)) {
               Set-StepSummary "unchanged" "No new M3U/M3U8 or EPG changes; zero repetitive actions taken."
               Write-Output "No new M3U/M3U8 or EPG changes -> skipping tasks"
               exit 0
             }
 
-            # If only fallback branch is missing and data is already unchanged, create fallback ref without re-processing
             if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg -and $fbMissing) {
               Sync-Ref "iptv-data-fallback" $s0
               Set-StepSummary "updated" "Initialized missing iptv-data-fallback branch at $($s0.Substring(0,7))"
@@ -382,7 +380,6 @@ jobs:
             $playlistChanged = ($newPh -ne $pph) -or ($newPh -ne $ph)
             $epgChanged = ($newEh -ne $peh) -or ($newEh -ne $eh) -or $epgGenerated
 
-            # Avoid repetitive commit/blob writes if resulting output & EPG hashes match prior state
             if ((-not $playlistChanged) -and (-not $epgChanged) -and (-not $fbMissing)) {
               Set-StepSummary "unchanged" "Processed output unchanged from prior state; skipping commit."
               Write-Output "Output hashes unchanged from prior state -> skipping commit"
@@ -443,17 +440,17 @@ jobs:
             [GC]::Collect(0, [GCCollectionMode]::Forced, $true)
           }
 
-      - name: 3. Send Discord webhook alert on update or failure
+      - name: 3. Send Discord bot alert on update or failure
         if: ${{ always() && (steps.sync_step.outputs.alert_status == 'updated' || failure()) }}
         env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          ALERT_STATUS: ${{ steps.sync_step.outputs.alert_status }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
           ALERT_DETAIL: ${{ steps.sync_step.outputs.alert_detail }}
           JOB_STATUS: ${{ job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
-            echo "DISCORD_WEBHOOK_URL not configured; skipping Discord alert."
+          if [ -z "$DISCORD_BOT_TOKEN" ] || [ -z "$DISCORD_CHANNEL_ID" ]; then
+            echo "DISCORD_BOT_TOKEN or DISCORD_CHANNEL_ID not configured; skipping Discord bot alert."
             exit 0
           fi
           if [ "$JOB_STATUS" = "failure" ]; then
@@ -462,4 +459,8 @@ jobs:
             MSG="**IPTV Playlist/EPG Updated** in \`${GITHUB_REPOSITORY}\` — ${ALERT_DETAIL} | Run: ${RUN_URL}"
           fi
           JSON_PAYLOAD=$(jq -n --arg content "$MSG" '{content: $content}')
-          curl -fsS -H "Content-Type: application/json" -d "$JSON_PAYLOAD" "$DISCORD_WEBHOOK_URL"
+          curl -fsS -X POST \
+            -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$JSON_PAYLOAD" \
+            "https://discord.com/api/v10/channels/${DISCORD_CHANNEL_ID}/messages" > /dev/null
