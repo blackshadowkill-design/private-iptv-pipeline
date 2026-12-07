@@ -15,13 +15,15 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 1. Install ffmpeg/ffprobe & purge apt/temp cache
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg jq curl
           sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/* /tmp/*
 
-      - name: 2. Change-gated cloud sync (HQ video/audio + guaranteed EPG + low RAM/ROM)
+      - name: 2. Change-gated cloud sync (HQ video/audio + guaranteed EPG + dual-branch HA)
+        id: sync_step
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -33,9 +35,24 @@ jobs:
             "Authorization"        = "Bearer " + $env:GH_TOKEN
             "Accept"               = "application/vnd.github+json"
             "X-GitHub-Api-Version" = "2022-11-28"
-            "User-Agent"           = "gha-iptv-cloud-fix/1.0"
+            "User-Agent"           = "gha-iptv-cloud-sync/1.0"
           }
           $repo = "https://api.github.com/repos/blackshadowkill-design/private-iptv-pipeline"
+
+          function Set-StepSummary([string]$status, [string]$detail) {
+            if ($env:GITHUB_OUTPUT) {
+              "alert_status=$status" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              "alert_detail=$detail" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            }
+          }
+
+          function Get-BranchHead($branchName) {
+            $refObj = Invoke-RestMethod -Method Get -Uri "$repo/git/ref/heads/$branchName" -Headers $h
+            $shaVal = $refObj.object.sha
+            $comObj = Invoke-RestMethod -Method Get -Uri "$repo/git/commits/$shaVal" -Headers $h
+            $treeObj = Invoke-RestMethod -Method Get -Uri "$repo/git/trees/$($comObj.tree.sha)?recursive=1" -Headers $h
+            return @{ sha = $shaVal; commit = $comObj; tree = $treeObj }
+          }
 
           function Get-Blob([string]$p, $tr) {
             $it = $tr.tree | Where-Object { $_.type -eq "blob" -and $_.path -eq $p } | Select-Object -First 1
@@ -55,11 +72,26 @@ jobs:
             }
           }
 
+          function Sync-Ref([string]$branchName, [string]$commitSha) {
+            try {
+              Invoke-RestMethod -Method Patch -Uri "$repo/git/refs/heads/$branchName" -Headers $h `
+                -Body (@{ sha = $commitSha; force = $true } | ConvertTo-Json -Compress) `
+                -ContentType "application/json" | Out-Null
+            } catch {
+              Invoke-RestMethod -Method Post -Uri "$repo/git/refs" -Headers $h `
+                -Body (@{ ref = "refs/heads/$branchName"; sha = $commitSha } | ConvertTo-Json -Compress) `
+                -ContentType "application/json" | Out-Null
+            }
+          }
+
           try {
-            $ref = Invoke-RestMethod -Method Get -Uri "$repo/git/ref/heads/main" -Headers $h
-            $s0  = $ref.object.sha
-            $c0  = Invoke-RestMethod -Method Get -Uri "$repo/git/commits/$s0" -Headers $h
-            $tr  = Invoke-RestMethod -Method Get -Uri "$repo/git/trees/$($c0.tree.sha)?recursive=1" -Headers $h
+            $mainHead = Get-BranchHead "main"
+            $s0 = $mainHead.sha
+            $c0 = $mainHead.commit
+            $tr = $mainHead.tree
+
+            $fbHead = $null
+            try { $fbHead = Get-BranchHead "iptv-data-fallback" } catch { $fbHead = $null }
 
             $pl = Get-Blob "merged_playlist.m3u" $tr
             if ([string]::IsNullOrWhiteSpace($pl)) { throw "merged_playlist.m3u missing or empty" }
@@ -79,7 +111,16 @@ jobs:
             }
 
             $hasExistingProg = (-not [string]::IsNullOrWhiteSpace($ep)) -and ($ep -match "<programme\b")
+            $branchOutOfSync = (-not $fbHead) -or ($fbHead.sha -ne $s0)
+
             if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg) {
+              if ($branchOutOfSync) {
+                Sync-Ref "iptv-data-fallback" $s0
+                Set-StepSummary "updated" "Failover sync restored iptv-data-fallback to main ($($s0.Substring(0,7)))"
+                Write-Output "Synced iptv-data-fallback to main ($($s0.Substring(0,7)))"
+                exit 0
+              }
+              Set-StepSummary "unchanged" "No new M3U/M3U8 or EPG changes detected; branches in sync."
               Write-Output "No new M3U/M3U8 or EPG changes -> skipping tasks"
               exit 0
             }
@@ -192,7 +233,6 @@ jobs:
 
             $lines.Clear(); $lines = $null
 
-            # Single EPG mapping pass + guaranteed EPG program data
             $pids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             $nmap = @{}
             $em = 0
@@ -295,7 +335,6 @@ jobs:
 
             $ep = $null; $nmap.Clear(); $nmap = $null; $pids.Clear(); $pids = $null
 
-            # Final deduplication pass
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             $finalLines = [Collections.Generic.List[string]]::new()
             $dd = 0; $fk = 0
@@ -335,6 +374,11 @@ jobs:
             $sizeMb   = [math]::Round(($outBytes.Length / 1MB), 2)
             if ($sizeMb -gt 95) { throw "Playlist exceeds 95 MB limit: $sizeMb MB" }
 
+            $newPh = Get-Sha256 $outText
+            $newEh = Get-Sha256 $finalEpg
+            $playlistChanged = ($newPh -ne $ph)
+            $epgChanged = ($newEh -ne $eh) -or $epgUpdated
+
             $pb = Invoke-RestMethod -Method Post -Uri "$repo/git/blobs" -Headers $h `
               -Body (@{ content = [Convert]::ToBase64String($outBytes); encoding = "base64" } | ConvertTo-Json -Compress) `
               -ContentType "application/json"
@@ -342,7 +386,7 @@ jobs:
             $entries = [Collections.Generic.List[object]]::new()
             $entries.Add(@{ path = "merged_playlist.m3u"; mode = "100644"; type = "blob"; sha = $pb.sha })
 
-            if ($epgUpdated -and -not [string]::IsNullOrWhiteSpace($finalEpg)) {
+            if ($epgChanged -and -not [string]::IsNullOrWhiteSpace($finalEpg)) {
               $eb = [Text.UTF8Encoding]::new($false).GetBytes($finalEpg)
               $epb = Invoke-RestMethod -Method Post -Uri "$repo/git/blobs" -Headers $h `
                 -Body (@{ content = [Convert]::ToBase64String($eb); encoding = "base64" } | ConvertTo-Json -Compress) `
@@ -352,8 +396,8 @@ jobs:
             }
 
             $sj = (@{
-              playlist_sha256 = (Get-Sha256 $outText)
-              epg_sha256      = (Get-Sha256 $finalEpg)
+              playlist_sha256 = $newPh
+              epg_sha256      = $newEh
               updated_utc     = [DateTime]::UtcNow.ToString("o")
             } | ConvertTo-Json -Compress)
             $sb = [Text.UTF8Encoding]::new($false).GetBytes($sj)
@@ -368,7 +412,7 @@ jobs:
 
             $nc = Invoke-RestMethod -Method Post -Uri "$repo/git/commits" -Headers $h `
               -Body (@{
-                message = "Cloud IPTV sync: fix regex/perms + HQ + EPG + dedup [skip ci]"
+                message = "Cloud IPTV sync: HQ media + EPG + dedup + HA [skip ci]"
                 tree    = $nt.sha
                 parents = @($s0)
               } | ConvertTo-Json -Compress) `
@@ -378,19 +422,34 @@ jobs:
               -Body (@{ sha = $nc.sha; force = $false } | ConvertTo-Json -Compress) `
               -ContentType "application/json" | Out-Null
 
-            try {
-              Invoke-RestMethod -Method Patch -Uri "$repo/git/refs/heads/iptv-data-fallback" -Headers $h `
-                -Body (@{ sha = $nc.sha; force = $true } | ConvertTo-Json -Compress) `
-                -ContentType "application/json" | Out-Null
-            } catch {
-              Invoke-RestMethod -Method Post -Uri "$repo/git/refs" -Headers $h `
-                -Body (@{ ref = "refs/heads/iptv-data-fallback"; sha = $nc.sha } | ConvertTo-Json -Compress) `
-                -ContentType "application/json" | Out-Null
-            }
+            Sync-Ref "iptv-data-fallback" $nc.sha
 
-            Write-Output "Completed -> kept=$fk | deduped=$dd | removed=$removed | hls=$hlsChecked | probed=$probed | upgraded=$upgraded | epg=$em | epg_updated=$epgUpdated | size=${sizeMb}MB | commit=$($nc.sha.Substring(0,7))"
+            $summary = "kept=$fk | deduped=$dd | removed=$removed | upgraded=$upgraded | epg_mapped=$em | playlist_changed=$playlistChanged | epg_changed=$epgChanged | size=${sizeMb}MB | commit=$($nc.sha.Substring(0,7))"
+            Set-StepSummary "updated" $summary
+            Write-Output "Completed -> $summary"
           } finally {
             $outText = $null; $outBytes = $null; $sb = $null; $finalEpg = $null; $entries = $null
-            Remove-Variable -Name h,repo,ref,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,infParams,bw,bwMatch,px,resMatch,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,idM,c0id,tiM,ti,tnM,tn,mk,ni,tiM2,rawT,escT,idM2,tvgI,slug,escId,d,cl,hu,cu,ikM,ik,rtM,rt,nt,dk,sizeMb,pb,epb,sj,stb,nt,nc -ErrorAction SilentlyContinue
+            Remove-Variable -Name h,repo,mainHead,fbHead,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,branchOutOfSync,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,infParams,bw,bwMatch,px,resMatch,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,idM,c0id,tiM,ti,tnM,tn,mk,ni,tiM2,rawT,escT,idM2,tvgI,slug,escId,d,cl,hu,cu,ikM,ik,rtM,rt,nt,dk,sizeMb,newPh,newEh,playlistChanged,epgChanged,pb,epb,sj,stb,nt,nc,summary -ErrorAction SilentlyContinue
             [GC]::Collect(0, [GCCollectionMode]::Forced, $true)
           }
+
+      - name: 3. Send Discord webhook alert on update or failure
+        if: ${{ always() && (steps.sync_step.outputs.alert_status == 'updated' || failure()) }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ALERT_STATUS: ${{ steps.sync_step.outputs.alert_status }}
+          ALERT_DETAIL: ${{ steps.sync_step.outputs.alert_detail }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "DISCORD_WEBHOOK_URL not configured; skipping Discord alert."
+            exit 0
+          fi
+          if [ "$JOB_STATUS" = "failure" ]; then
+            MSG="**IPTV Cloud Sync FAILED** in \`${GITHUB_REPOSITORY}\` — Check logs: ${RUN_URL}"
+          else
+            MSG="**IPTV Playlist/EPG Updated** in \`${GITHUB_REPOSITORY}\` — ${ALERT_DETAIL} | Run: ${RUN_URL}"
+          fi
+          JSON_PAYLOAD=$(jq -n --arg content "$MSG" '{content: $content}')
+          curl -fsS -H "Content-Type: application/json" -d "$JSON_PAYLOAD" "$DISCORD_WEBHOOK_URL"
