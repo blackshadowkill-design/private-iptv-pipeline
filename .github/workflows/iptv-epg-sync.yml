@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: "0 */6 * * *"
 
+permissions:
+  contents: write
+
 concurrency:
   group: iptv-epg-sync-pipeline
   cancel-in-progress: true
@@ -30,7 +33,7 @@ jobs:
             "Authorization"        = "Bearer " + $env:GH_TOKEN
             "Accept"               = "application/vnd.github+json"
             "X-GitHub-Api-Version" = "2022-11-28"
-            "User-Agent"           = "gha-iptv-cloud/6.0"
+            "User-Agent"           = "gha-iptv-cloud-fix/1.0"
           }
           $repo = "https://api.github.com/repos/blackshadowkill-design/private-iptv-pipeline"
 
@@ -115,8 +118,13 @@ jobs:
                       $bestScore = -1
                       for ($m = 0; $m -lt $ml.Count; $m++) {
                         if ($ml[$m] -match "^#EXT-X-STREAM-INF:(.*)$") {
-                          $bw = 0; if ($Matches[1] -match "BANDWIDTH=(\d+)") { $bw = [int64]$Matches[1] }
-                          $px = 0; if ($Matches[1] -match "RESOLUTION=(\d+)x(\d+)") { $px = [int64]$Matches[1] * [int64]$Matches[2] }
+                          $infParams = $Matches[1]
+                          $bw = 0
+                          $bwMatch = [regex]::Match($infParams, "BANDWIDTH=(\d+)")
+                          if ($bwMatch.Success) { $bw = [int64]$bwMatch.Groups[1].Value }
+                          $px = 0
+                          $resMatch = [regex]::Match($infParams, "RESOLUTION=(\d+)x(\d+)")
+                          if ($resMatch.Success) { $px = [int64]$resMatch.Groups[1].Value * [int64]$resMatch.Groups[2].Value }
                           $sc = $bw + ($px * 10)
                           if (($m + 1) -lt $ml.Count) {
                             $vu = $ml[$m + 1].Trim()
@@ -212,10 +220,13 @@ jobs:
                 for ($k = 0; $k -lt $staged.Count; $k++) {
                   if ($staged[$k] -match "^#EXTINF:") {
                     $hd = $staged[$k]
-                    $c0id = if ($hd -match '\btvg-id="([^"]*)"') { $Matches[1] } else { "" }
+                    $idM = [regex]::Match($hd, '\btvg-id="([^"]*)"')
+                    $c0id = if ($idM.Success) { $idM.Groups[1].Value } else { "" }
                     if ([string]::IsNullOrWhiteSpace($c0id) -or -not $pids.Contains($c0id)) {
-                      $ti = if ($hd -match ",(.+)$") { $Matches[1] } else { "" }
-                      $tn = if ($hd -match '\btvg-name="([^"]*)"') { $Matches[1] } else { "" }
+                      $tiM = [regex]::Match($hd, ",(.+)$")
+                      $ti = if ($tiM.Success) { $tiM.Groups[1].Value } else { "" }
+                      $tnM = [regex]::Match($hd, '\btvg-name="([^"]*)"')
+                      $tn = if ($tnM.Success) { $tnM.Groups[1].Value } else { "" }
                       $mk = @($tn, $ti, $c0id) |
                         ForEach-Object { [regex]::Replace($_.ToLowerInvariant(), "[^a-z0-9]", "") } |
                         Where-Object { $_ -and $nmap.ContainsKey($_) } |
@@ -249,9 +260,11 @@ jobs:
               for ($k = 0; $k -lt $staged.Count -and $chCount -lt 500; $k++) {
                 if ($staged[$k] -match "^#EXTINF:") {
                   $hd = $staged[$k]
-                  $rawT = if ($hd -match ",(.+)$") { $Matches[1].Trim() } else { "Live Channel" }
+                  $tiM2 = [regex]::Match($hd, ",(.+)$")
+                  $rawT = if ($tiM2.Success) { $tiM2.Groups[1].Value.Trim() } else { "Live Channel" }
                   $escT = [Security.SecurityElement]::Escape($rawT)
-                  $tvgI = if ($hd -match '\btvg-id="([^"]*)"') { $Matches[1].Trim() } else { "" }
+                  $idM2 = [regex]::Match($hd, '\btvg-id="([^"]*)"')
+                  $tvgI = if ($idM2.Success) { $idM2.Groups[1].Value.Trim() } else { "" }
                   if ([string]::IsNullOrWhiteSpace($tvgI)) {
                     $slug = [regex]::Replace($rawT.ToLowerInvariant(), "[^a-z0-9]", "")
                     if ([string]::IsNullOrWhiteSpace($slug)) { $slug = "ch$($chCount + 1)" }
@@ -292,8 +305,10 @@ jobs:
               if ($cl -match "^#EXTINF:") {
                 $hu = ($d + 1) -lt $staged.Count
                 $cu = if ($hu) { $staged[$d + 1].Trim() } else { "" }
-                $ik = if ($cl -match '\btvg-id="([^"]+)"') { $Matches[1].Trim() } else { "" }
-                $rt = if ($cl -match ",(.+)$") { $Matches[1] } else { "" }
+                $ikM = [regex]::Match($cl, '\btvg-id="([^"]+)"')
+                $ik = if ($ikM.Success) { $ikM.Groups[1].Value.Trim() } else { "" }
+                $rtM = [regex]::Match($cl, ",(.+)$")
+                $rt = if ($rtM.Success) { $rtM.Groups[1].Value } else { "" }
                 $nt = [regex]::Replace($rt.ToLowerInvariant(), "[^a-z0-9]", "")
                 $dk = if (-not [string]::IsNullOrWhiteSpace($ik)) { "id:$ik|$cu" } else { "name:$nt|$cu" }
 
@@ -353,7 +368,7 @@ jobs:
 
             $nc = Invoke-RestMethod -Method Post -Uri "$repo/git/commits" -Headers $h `
               -Body (@{
-                message = "Cloud IPTV sync: HQ media + EPG + dedup [skip ci]"
+                message = "Cloud IPTV sync: fix regex/perms + HQ + EPG + dedup [skip ci]"
                 tree    = $nt.sha
                 parents = @($s0)
               } | ConvertTo-Json -Compress) `
@@ -376,6 +391,6 @@ jobs:
             Write-Output "Completed -> kept=$fk | deduped=$dd | removed=$removed | hls=$hlsChecked | probed=$probed | upgraded=$upgraded | epg=$em | epg_updated=$epgUpdated | size=${sizeMb}MB | commit=$($nc.sha.Substring(0,7))"
           } finally {
             $outText = $null; $outBytes = $null; $sb = $null; $finalEpg = $null; $entries = $null
-            Remove-Variable -Name h,repo,ref,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,bw,px,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,c0id,ti,tn,mk,ni,d,cl,hu,cu,ik,rt,nt,dk,sizeMb,pb,epb,sj,stb,nt,nc -ErrorAction SilentlyContinue
+            Remove-Variable -Name h,repo,ref,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,infParams,bw,bwMatch,px,resMatch,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,idM,c0id,tiM,ti,tnM,tn,mk,ni,tiM2,rawT,escT,idM2,tvgI,slug,escId,d,cl,hu,cu,ikM,ik,rtM,rt,nt,dk,sizeMb,pb,epb,sj,stb,nt,nc -ErrorAction SilentlyContinue
             [GC]::Collect(0, [GCCollectionMode]::Forced, $true)
           }
