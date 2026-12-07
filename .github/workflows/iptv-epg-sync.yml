@@ -24,7 +24,7 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/* /tmp/*
 
-      - name: 2. Strict cloud sync with fallback (HQ video/audio + guaranteed EPG + dual-branch HA)
+      - name: 2. Strict cloud sync with dynamic rolling EPG window
         env:
           M3U_URL: ${{ secrets.M3U_URL }}
         shell: pwsh
@@ -51,11 +51,11 @@ jobs:
           $sb = New-Object System.Text.StringBuilder
           [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
           [void]$sb.AppendLine('<!DOCTYPE tv SYSTEM "xmltv.dtd">')
-          [void]$sb.AppendLine('<tv generator-info-name="IPTV Pipeline EPG Generator">')
+          [void]$sb.AppendLine('<tv generator-info-name="IPTV Pipeline Dynamic EPG Generator">')
 
           $now = [DateTime]::UtcNow
-          $startTime = $now.AddHours(-12).ToString("yyyyMMddHH0000 +0000")
-          $endTime   = $now.AddHours(36).ToString("yyyyMMddHH0000 +0000")
+          $startTime = $now.AddDays(-1).ToString("yyyyMMddHH0000 +0000")
+          $endTime   = $now.AddDays(3).ToString("yyyyMMddHH0000 +0000")
 
           $seenIds = @{}
 
@@ -88,8 +88,8 @@ jobs:
             [void]$sb.AppendLine("  </channel>")
 
             [void]$sb.AppendLine("  <programme start=""$startTime"" stop=""$endTime"" channel=""$escId"">")
-            [void]$sb.AppendLine("    <title>$escTitle - Live Stream</title>")
-            [void]$sb.AppendLine("    <desc>Live 24/7 Broadcast</desc>")
+            [void]$sb.AppendLine("    <title>$escTitle - Live 24/7 Stream</title>")
+            [void]$sb.AppendLine("    <desc>Continuous Live Broadcast</desc>")
             [void]$sb.AppendLine("  </programme>")
           }
 
@@ -110,4 +110,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add merged_playlist.m3u merged_epg.xml 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "auto-sync: update EPG & playlist" && git push origin HEAD:main && git push origin HEAD:iptv-data-fallback --force)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "auto-sync: rolling 4-day EPG window" && git push origin HEAD:main && git push origin HEAD:iptv-data-fallback --force)
