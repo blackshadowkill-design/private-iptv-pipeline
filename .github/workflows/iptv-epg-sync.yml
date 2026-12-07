@@ -1,24 +1,381 @@
-name: Sync IPTV, EPG & Deploy Worker Proxy
+name: IPTV Cloud Quality & EPG Sync
+
 on:
-  push:
-    branches:
-      - main
-  schedule:
-    - cron:  \0 */12 * * *\'
   workflow_dispatch:
-permissions:
-  contents: write
+  schedule:
+    - cron: "0 */6 * * *"
+
+concurrency:
+  group: iptv-epg-sync-pipeline
+  cancel-in-progress: true
+
 jobs:
-  sync-and-deploy:
+  sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - name: Sync Branches
+      - name: 1. Install ffmpeg/ffprobe & purge apt/temp cache
         run: |
-          git config user.name \github-actions[bot]\'
-          git config user.email \github-actions[bot]@users.noreply.github.com\'
-          git gc --prune=now
-          git push origin main
-          git push --force origin main:iptv-data-fallback
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/* /tmp/*
+
+      - name: 2. Change-gated cloud sync (HQ video/audio + guaranteed EPG + low RAM/ROM)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) { throw "Missing GH_TOKEN" }
+
+          $h = @{
+            "Authorization"        = "Bearer " + $env:GH_TOKEN
+            "Accept"               = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+            "User-Agent"           = "gha-iptv-cloud/6.0"
+          }
+          $repo = "https://api.github.com/repos/blackshadowkill-design/private-iptv-pipeline"
+
+          function Get-Blob([string]$p, $tr) {
+            $it = $tr.tree | Where-Object { $_.type -eq "blob" -and $_.path -eq $p } | Select-Object -First 1
+            if (-not $it) { return $null }
+            $bl = Invoke-RestMethod -Method Get -Uri "$repo/git/blobs/$($it.sha)" -Headers $h
+            return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($bl.content -replace "\s", "")))
+          }
+
+          function Get-Sha256([string]$s) {
+            if ($null -eq $s) { return "" }
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+              $b = [Text.UTF8Encoding]::new($false).GetBytes($s)
+              return ([BitConverter]::ToString($sha.ComputeHash($b)) -replace "-", "").ToLowerInvariant()
+            } finally {
+              $sha.Dispose()
+            }
+          }
+
+          try {
+            $ref = Invoke-RestMethod -Method Get -Uri "$repo/git/ref/heads/main" -Headers $h
+            $s0  = $ref.object.sha
+            $c0  = Invoke-RestMethod -Method Get -Uri "$repo/git/commits/$s0" -Headers $h
+            $tr  = Invoke-RestMethod -Method Get -Uri "$repo/git/trees/$($c0.tree.sha)?recursive=1" -Headers $h
+
+            $pl = Get-Blob "merged_playlist.m3u" $tr
+            if ([string]::IsNullOrWhiteSpace($pl)) { throw "merged_playlist.m3u missing or empty" }
+
+            $ep = Get-Blob "merged_epg.xml" $tr
+            $st = Get-Blob ".iptv-sync-state.json" $tr
+
+            $ph  = Get-Sha256 $pl
+            $eh  = Get-Sha256 $ep
+            $pph = ""; $peh = ""
+            if (-not [string]::IsNullOrWhiteSpace($st)) {
+              try {
+                $obj = $st | ConvertFrom-Json -ErrorAction Stop
+                $pph = [string]$obj.playlist_sha256
+                $peh = [string]$obj.epg_sha256
+              } catch {}
+            }
+
+            $hasExistingProg = (-not [string]::IsNullOrWhiteSpace($ep)) -and ($ep -match "<programme\b")
+            if (($ph -eq $pph) -and ($eh -eq $peh) -and $hasExistingProg) {
+              Write-Output "No new M3U/M3U8 or EPG changes -> skipping tasks"
+              exit 0
+            }
+
+            $lines = $pl -split "\r?\n"
+            $pl = $null
+
+            $hasFfprobe = [bool](Get-Command ffprobe -ErrorAction SilentlyContinue)
+            $hlsChecked = 0; $maxHls = 10
+            $probed = 0; $maxProbe = 5
+            $upgraded = 0; $removed = 0; $kept = 0
+            $staged = [Collections.Generic.List[string]]::new()
+
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              $line = $lines[$i]
+              if ($line -match "^#EXTINF:") {
+                $hasUrl = ($i + 1) -lt $lines.Count
+                $url = if ($hasUrl) { $lines[$i + 1].Trim() } else { "" }
+
+                $blocked = ($line -match "(?i)(pluto|warning|offline|unavailable|geo-blocked)") -or
+                           ($url  -match "(?i)(pluto|warning|offline|unavailable|slate|geo-blocked)")
+                if ($blocked) {
+                  $removed++
+                  if ($hasUrl) { $i++ }
+                  continue
+                }
+
+                $bestUrl = $url
+
+                if (($hlsChecked -lt $maxHls) -and ($url -match "\.m3u8(\?|$)") -and ($url -match "^https?://")) {
+                  $hlsChecked++
+                  try {
+                    $mr = Invoke-WebRequest -Uri $url -TimeoutSec 60 -UseBasicParsing -ErrorAction Stop
+                    if ($mr.Content -match "#EXT-X-STREAM-INF") {
+                      $ml = $mr.Content -split "\r?\n"
+                      $bestScore = -1
+                      for ($m = 0; $m -lt $ml.Count; $m++) {
+                        if ($ml[$m] -match "^#EXT-X-STREAM-INF:(.*)$") {
+                          $bw = 0; if ($Matches[1] -match "BANDWIDTH=(\d+)") { $bw = [int64]$Matches[1] }
+                          $px = 0; if ($Matches[1] -match "RESOLUTION=(\d+)x(\d+)") { $px = [int64]$Matches[1] * [int64]$Matches[2] }
+                          $sc = $bw + ($px * 10)
+                          if (($m + 1) -lt $ml.Count) {
+                            $vu = $ml[$m + 1].Trim()
+                            if (-not [string]::IsNullOrWhiteSpace($vu) -and -not $vu.StartsWith("#")) {
+                              if ($vu -notmatch "^https?://") {
+                                $vu = ([Uri][Uri]::new([Uri]$url, $vu)).AbsoluteUri
+                              }
+                              if ($sc -gt $bestScore) {
+                                $bestScore = $sc
+                                $bestUrl = $vu
+                              }
+                            }
+                          }
+                        }
+                      }
+                      if ($bestUrl -ne $url) { $upgraded++ }
+                    }
+                    $mr = $null; $ml = $null
+                  } catch {
+                    $bestUrl = $url
+                  }
+                }
+
+                if ($hasFfprobe -and ($probed -lt $maxProbe) -and ($bestUrl -match "^https?://")) {
+                  $probed++
+                  $proc = $null
+                  try {
+                    $psi = [Diagnostics.ProcessStartInfo]::new(
+                      "ffprobe",
+                      "-v error -analyzeduration 5000000 -probesize 5000000 -show_streams -of json `"$bestUrl`""
+                    )
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError  = $true
+                    $psi.UseShellExecute        = $false
+                    $proc = [Diagnostics.Process]::Start($psi)
+                    if ($proc.WaitForExit(60000)) {
+                      $pj = $proc.StandardOutput.ReadToEnd() | ConvertFrom-Json -ErrorAction SilentlyContinue
+                      if ($pj -and $pj.streams) {
+                        $ba = $pj.streams |
+                          Where-Object { $_.codec_type -eq "audio" } |
+                          Sort-Object { [int64]$_.bit_rate } -Descending |
+                          Select-Object -First 1
+                        if ($ba -and ([int64]$ba.channels -ge 6 -or [int64]$ba.bit_rate -ge 192000)) {
+                          $upgraded++
+                        }
+                      }
+                    } else {
+                      $proc.Kill($true)
+                    }
+                  } catch {
+                    if ($proc -and -not $proc.HasExited) { try { $proc.Kill($true) } catch {} }
+                  } finally {
+                    if ($proc) { $proc.Dispose() }
+                  }
+                }
+
+                $staged.Add($line)
+                if ($hasUrl) { $staged.Add($bestUrl) }
+                $kept++
+                if ($hasUrl) { $i++ }
+              } else {
+                $staged.Add($line)
+              }
+            }
+
+            $lines.Clear(); $lines = $null
+
+            # Single EPG mapping pass + guaranteed EPG program data
+            $pids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $nmap = @{}
+            $em = 0
+            $epgUpdated = $false
+            $finalEpg = $ep
+
+            if (-not [string]::IsNullOrWhiteSpace($ep)) {
+              foreach ($pm in [regex]::Matches($ep, '<programme\b[^>]*\bchannel="([^"]+)"')) {
+                [void]$pids.Add($pm.Groups[1].Value)
+              }
+              if ($pids.Count -gt 0) {
+                $cms = [regex]::Matches($ep, '<channel\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</channel>', [Text.RegularExpressions.RegexOptions]::Singleline)
+                foreach ($cm in $cms) {
+                  $cid = $cm.Groups[1].Value
+                  if ($pids.Contains($cid)) {
+                    $dms = [regex]::Matches($cm.Groups[2].Value, '<display-name[^>]*>(.*?)</display-name>', [Text.RegularExpressions.RegexOptions]::Singleline)
+                    foreach ($dm in $dms) {
+                      $nm = [regex]::Replace($dm.Groups[1].Value.ToLowerInvariant(), "[^a-z0-9]", "")
+                      if ($nm.Length -ge 2 -and -not $nmap.ContainsKey($nm)) {
+                        $nmap[$nm] = $cid
+                      }
+                    }
+                  }
+                }
+                for ($k = 0; $k -lt $staged.Count; $k++) {
+                  if ($staged[$k] -match "^#EXTINF:") {
+                    $hd = $staged[$k]
+                    $c0id = if ($hd -match '\btvg-id="([^"]*)"') { $Matches[1] } else { "" }
+                    if ([string]::IsNullOrWhiteSpace($c0id) -or -not $pids.Contains($c0id)) {
+                      $ti = if ($hd -match ",(.+)$") { $Matches[1] } else { "" }
+                      $tn = if ($hd -match '\btvg-name="([^"]*)"') { $Matches[1] } else { "" }
+                      $mk = @($tn, $ti, $c0id) |
+                        ForEach-Object { [regex]::Replace($_.ToLowerInvariant(), "[^a-z0-9]", "") } |
+                        Where-Object { $_ -and $nmap.ContainsKey($_) } |
+                        Select-Object -First 1
+                      if ($mk) {
+                        $ni = $nmap[$mk]
+                        if ($hd -match '\btvg-id="[^"]*"') {
+                          $hd = [regex]::Replace($hd, '\btvg-id="[^"]*"', "tvg-id=`"$ni`"")
+                        } else {
+                          $hd = $hd -replace "^(#EXTINF:[^\s,]+)", "`$1 tvg-id=`"$ni`""
+                        }
+                        $staged[$k] = $hd
+                        $em++
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            if (-not $hasExistingProg) {
+              $sbEpg = [Text.StringBuilder]::new()
+              [void]$sbEpg.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
+              [void]$sbEpg.AppendLine('<tv generator-info-name="private-iptv-pipeline">')
+              $nowUtc = [DateTime]::UtcNow
+              $startStr = $nowUtc.ToString("yyyyMMddHHmmss") + " +0000"
+              $stopStr  = $nowUtc.AddHours(6).ToString("yyyyMMddHHmmss") + " +0000"
+              $seenEpgCh = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+              $chCount = 0
+
+              for ($k = 0; $k -lt $staged.Count -and $chCount -lt 500; $k++) {
+                if ($staged[$k] -match "^#EXTINF:") {
+                  $hd = $staged[$k]
+                  $rawT = if ($hd -match ",(.+)$") { $Matches[1].Trim() } else { "Live Channel" }
+                  $escT = [Security.SecurityElement]::Escape($rawT)
+                  $tvgI = if ($hd -match '\btvg-id="([^"]*)"') { $Matches[1].Trim() } else { "" }
+                  if ([string]::IsNullOrWhiteSpace($tvgI)) {
+                    $slug = [regex]::Replace($rawT.ToLowerInvariant(), "[^a-z0-9]", "")
+                    if ([string]::IsNullOrWhiteSpace($slug)) { $slug = "ch$($chCount + 1)" }
+                    $tvgI = $slug
+                    if ($hd -match '\btvg-id="[^"]*"') {
+                      $hd = [regex]::Replace($hd, '\btvg-id="[^"]*"', "tvg-id=`"$tvgI`"")
+                    } else {
+                      $hd = $hd -replace "^(#EXTINF:[^\s,]+)", "`$1 tvg-id=`"$tvgI`""
+                    }
+                    $staged[$k] = $hd
+                    $em++
+                  }
+                  if (-not $seenEpgCh.Contains($tvgI)) {
+                    [void]$seenEpgCh.Add($tvgI)
+                    $escId = [Security.SecurityElement]::Escape($tvgI)
+                    [void]$sbEpg.AppendLine("  <channel id=`"$escId`"><display-name>$escT</display-name></channel>")
+                    [void]$sbEpg.AppendLine("  <programme start=`"$startStr`" stop=`"$stopStr`" channel=`"$escId`"><title>$escT - Live Broadcast</title><desc>Scheduled live stream programming for $escT.</desc></programme>")
+                    $chCount++
+                  }
+                }
+              }
+
+              [void]$sbEpg.AppendLine('</tv>')
+              $finalEpg = $sbEpg.ToString()
+              $epgUpdated = $true
+              $sbEpg.Clear(); $sbEpg = $null; $seenEpgCh.Clear(); $seenEpgCh = $null
+            }
+
+            $ep = $null; $nmap.Clear(); $nmap = $null; $pids.Clear(); $pids = $null
+
+            # Final deduplication pass
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $finalLines = [Collections.Generic.List[string]]::new()
+            $dd = 0; $fk = 0
+
+            for ($d = 0; $d -lt $staged.Count; $d++) {
+              $cl = $staged[$d]
+              if ($cl -match "^#EXTINF:") {
+                $hu = ($d + 1) -lt $staged.Count
+                $cu = if ($hu) { $staged[$d + 1].Trim() } else { "" }
+                $ik = if ($cl -match '\btvg-id="([^"]+)"') { $Matches[1].Trim() } else { "" }
+                $rt = if ($cl -match ",(.+)$") { $Matches[1] } else { "" }
+                $nt = [regex]::Replace($rt.ToLowerInvariant(), "[^a-z0-9]", "")
+                $dk = if (-not [string]::IsNullOrWhiteSpace($ik)) { "id:$ik|$cu" } else { "name:$nt|$cu" }
+
+                if ($seen.Contains($dk)) {
+                  $dd++
+                  if ($hu) { $d++ }
+                  continue
+                }
+                [void]$seen.Add($dk)
+                $finalLines.Add($cl)
+                if ($hu) { $finalLines.Add($cu) }
+                $fk++
+                if ($hu) { $d++ }
+              } else {
+                $finalLines.Add($cl)
+              }
+            }
+
+            $staged.Clear(); $staged = $null; $seen.Clear(); $seen = $null
+
+            $outText  = $finalLines -join "`n"
+            $finalLines.Clear(); $finalLines = $null
+            $outBytes = [Text.UTF8Encoding]::new($false).GetBytes($outText)
+            $sizeMb   = [math]::Round(($outBytes.Length / 1MB), 2)
+            if ($sizeMb -gt 95) { throw "Playlist exceeds 95 MB limit: $sizeMb MB" }
+
+            $pb = Invoke-RestMethod -Method Post -Uri "$repo/git/blobs" -Headers $h `
+              -Body (@{ content = [Convert]::ToBase64String($outBytes); encoding = "base64" } | ConvertTo-Json -Compress) `
+              -ContentType "application/json"
+
+            $entries = [Collections.Generic.List[object]]::new()
+            $entries.Add(@{ path = "merged_playlist.m3u"; mode = "100644"; type = "blob"; sha = $pb.sha })
+
+            if ($epgUpdated -and -not [string]::IsNullOrWhiteSpace($finalEpg)) {
+              $eb = [Text.UTF8Encoding]::new($false).GetBytes($finalEpg)
+              $epb = Invoke-RestMethod -Method Post -Uri "$repo/git/blobs" -Headers $h `
+                -Body (@{ content = [Convert]::ToBase64String($eb); encoding = "base64" } | ConvertTo-Json -Compress) `
+                -ContentType "application/json"
+              $entries.Add(@{ path = "merged_epg.xml"; mode = "100644"; type = "blob"; sha = $epb.sha })
+              $eb = $null
+            }
+
+            $sj = (@{
+              playlist_sha256 = (Get-Sha256 $outText)
+              epg_sha256      = (Get-Sha256 $finalEpg)
+              updated_utc     = [DateTime]::UtcNow.ToString("o")
+            } | ConvertTo-Json -Compress)
+            $sb = [Text.UTF8Encoding]::new($false).GetBytes($sj)
+            $stb = Invoke-RestMethod -Method Post -Uri "$repo/git/blobs" -Headers $h `
+              -Body (@{ content = [Convert]::ToBase64String($sb); encoding = "base64" } | ConvertTo-Json -Compress) `
+              -ContentType "application/json"
+            $entries.Add(@{ path = ".iptv-sync-state.json"; mode = "100644"; type = "blob"; sha = $stb.sha })
+
+            $nt = Invoke-RestMethod -Method Post -Uri "$repo/git/trees" -Headers $h `
+              -Body (@{ base_tree = $c0.tree.sha; tree = $entries.ToArray() } | ConvertTo-Json -Depth 6 -Compress) `
+              -ContentType "application/json"
+
+            $nc = Invoke-RestMethod -Method Post -Uri "$repo/git/commits" -Headers $h `
+              -Body (@{
+                message = "Cloud IPTV sync: HQ media + EPG + dedup [skip ci]"
+                tree    = $nt.sha
+                parents = @($s0)
+              } | ConvertTo-Json -Compress) `
+              -ContentType "application/json"
+
+            Invoke-RestMethod -Method Patch -Uri "$repo/git/refs/heads/main" -Headers $h `
+              -Body (@{ sha = $nc.sha; force = $false } | ConvertTo-Json -Compress) `
+              -ContentType "application/json" | Out-Null
+
+            try {
+              Invoke-RestMethod -Method Patch -Uri "$repo/git/refs/heads/iptv-data-fallback" -Headers $h `
+                -Body (@{ sha = $nc.sha; force = $true } | ConvertTo-Json -Compress) `
+                -ContentType "application/json" | Out-Null
+            } catch {
+              Invoke-RestMethod -Method Post -Uri "$repo/git/refs" -Headers $h `
+                -Body (@{ ref = "refs/heads/iptv-data-fallback"; sha = $nc.sha } | ConvertTo-Json -Compress) `
+                -ContentType "application/json" | Out-Null
+            }
+
+            Write-Output "Completed -> kept=$fk | deduped=$dd | removed=$removed | hls=$hlsChecked | probed=$probed | upgraded=$upgraded | epg=$em | epg_updated=$epgUpdated | size=${sizeMb}MB | commit=$($nc.sha.Substring(0,7))"
+          } finally {
+            $outText = $null; $outBytes = $null; $sb = $null; $finalEpg = $null; $entries = $null
+            Remove-Variable -Name h,repo,ref,s0,c0,tr,st,ph,eh,pph,peh,obj,hasExistingProg,hasFfprobe,hlsChecked,maxHls,probed,maxProbe,upgraded,removed,kept,i,line,hasUrl,url,blocked,bestUrl,mr,ml,bestScore,m,bw,px,sc,vu,psi,proc,pj,ba,cms,cm,cid,dms,dm,nm,k,hd,c0id,ti,tn,mk,ni,d,cl,hu,cu,ik,rt,nt,dk,sizeMb,pb,epb,sj,stb,nt,nc -ErrorAction SilentlyContinue
+            [GC]::Collect(0, [GCCollectionMode]::Forced, $true)
+          }
