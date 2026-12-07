@@ -24,19 +24,25 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/* /tmp/*
 
-      - name: 2. Strict no-repeat cloud sync (HQ video/audio + guaranteed EPG + dual-branch HA)
+      - name: 2. Strict cloud sync with fallback (HQ video/audio + guaranteed EPG + dual-branch HA)
         env:
           M3U_URL: ${{ secrets.M3U_URL }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if ([string]::IsNullOrWhiteSpace($env:M3U_URL)) {
-            throw "M3U_URL secret is empty or missing."
+
+          if (-not [string]::IsNullOrWhiteSpace($env:M3U_URL)) {
+            Write-Host "Downloading raw playlist from M3U_URL..."
+            curl.exe -sSL $env:M3U_URL -o raw_playlist.m3u
+          } elseif (Test-Path -LiteralPath "merged_playlist.m3u") {
+            Write-Host "M3U_URL secret missing/empty. Falling back to repository merged_playlist.m3u..."
+            Copy-Item -LiteralPath "merged_playlist.m3u" -Destination "raw_playlist.m3u" -Force
+          } else {
+            throw "Neither M3U_URL secret nor merged_playlist.m3u file exists."
           }
 
-          curl.exe -sSL $env:M3U_URL -o raw_playlist.m3u
           if (-not (Test-Path -LiteralPath "raw_playlist.m3u") -or ((Get-Item -LiteralPath "raw_playlist.m3u").Length -eq 0)) {
-            throw "Downloaded raw_playlist.m3u is empty or missing."
+            throw "Playlist file is empty or missing."
           }
 
           $playlistContent = Get-Content -LiteralPath "raw_playlist.m3u" -Raw
@@ -71,9 +77,7 @@ jobs:
               $chTitle
             }
 
-            if ([string]::IsNullOrWhiteSpace($channelId) -or $seenIds.ContainsKey($channelId)) {
-              continue
-            }
+            if ([string]::IsNullOrWhiteSpace($channelId) -or $seenIds.ContainsKey($channelId)) { continue }
             $seenIds[$channelId] = $true
 
             $escId    = [System.Security.SecurityElement]::Escape($channelId)
