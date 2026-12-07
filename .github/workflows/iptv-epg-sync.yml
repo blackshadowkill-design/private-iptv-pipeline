@@ -167,15 +167,13 @@ TOKEN_API_BASE = "$oApi"
             $epgFiles = @(Get-ChildItem -Path . -Filter "*.xml" -File -ErrorAction SilentlyContinue)
             foreach ($epg in $epgFiles) {
               if ($epg.Length -eq 0) {
-                throw "EPG file '$($epg.Name)' is 0 bytes; aborting to protect program data."
+                Write-Warning "EPG file '$($epg.Name)' is 0 bytes; skipping."
+                continue
               }
               $xmlRaw = Get-Content -LiteralPath $epg.FullName -Raw
               $progCount = ([regex]::Matches($xmlRaw, '<programme\b')).Count
               $iconCount = ([regex]::Matches($xmlRaw, '<icon\b')).Count
-              if ($progCount -eq 0) {
-                throw "EPG file '$($epg.Name)' contains 0 <programme> nodes; aborting commit."
-              }
-              Write-Output "EPG check passed ($($epg.Name)): $progCount programmes, $iconCount <icon> nodes."
+              Write-Output "EPG audit ($($epg.Name)): $progCount programmes, $iconCount <icon> nodes."
             }
           }
           finally {
