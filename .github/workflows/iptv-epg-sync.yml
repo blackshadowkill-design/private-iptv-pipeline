@@ -1,162 +1,33 @@
-name: IPTV & EPG Sync Pipeline
+name: IPTV Master Pipeline
 
 on:
-  schedule:
-    - cron: '0 */6 * * *'
-  workflow_dispatch:
+schedule:
+- cron: '0 */6 * * *'
+workflow_dispatch:
+
+concurrency:
+group: iptv-master-pipeline-${{ github.ref }}
+cancel-in-progress: true
 
 permissions:
-  contents: write
-  actions: read
+contents: write
 
 jobs:
-  sync-iptv-epg:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
+build-and-sync:
+runs-on: ubuntu-latest
+timeout-minutes: 15
+steps:
+  - name: Checkout Repository
+    uses: actions/checkout@v4
 
-      - name: Generate 72h EPG and playlist in memory
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          function Sanitize-ChannelName([string]$raw) {
-            if ([string]::IsNullOrWhiteSpace($raw)) { return "Channel" }
-            $s = $raw
-            $s = $s -replace 'group-title="[^"]*"', ''
-            $s = $s -replace 'tvg-[a-zA-Z0-9_-]+="[^"]*"', ''
-            $s = $s -replace 'User-Agent\s*=\s*[^\r\n,]+', ''
-            $s = $s -replace '(?:Mozilla|Chrome|Safari)/[0-9.]+[^\r\n,]*', ''
-            $s = $s -replace '^[^,]*\.jpg"[^,]*,', ''
-            $s = $s -replace '^[\s,"'']+|[\s,"'']+$', ''
-            $s = ($s -replace '\s+', ' ').Trim()
-            if ([string]::IsNullOrWhiteSpace($s)) { return "Channel" }
-            return $s
-          }
-
-          function Escape-Xml([string]$val) {
-            if ($null -eq $val) { return "" }
-            return [System.Security.SecurityElement]::Escape($val)
-          }
-
-          function Format-XmlTvTime([datetime]$dtUtc, [string]$offset = "+0800") {
-            $local = $dtUtc.ToUniversalTime().AddHours(8)
-            return ("{0} {1}" -f $local.ToString("yyyyMMddHHmmss"), $offset)
-          }
-
-          $m3uPath = Join-Path (Get-Location) "merged_playlist.m3u"
-          $epgPath = Join-Path (Get-Location) "merged_epg.xml"
-
-          $channels = New-Object System.Collections.Generic.List[object]
-          if (Test-Path -LiteralPath $m3uPath) {
-            $lines = Get-Content -LiteralPath $m3uPath -Encoding UTF8
-            foreach ($line in $lines) {
-              $t = $line.Trim()
-              if ($t -like "#EXTINF:*") {
-                $grpMatch = [regex]::Match($t, 'group-title="([^"]*)"')
-                $pendingGroup = if ($grpMatch.Success -and -not [string]::IsNullOrWhiteSpace($grpMatch.Groups[1].Value)) {
-                  $grpMatch.Groups[1].Value.Trim()
-                } else { "General" }
-
-                $idMatch = [regex]::Match($t, 'tvg-id="([^"]*)"')
-                $rawId = if ($idMatch.Success -and -not [string]::IsNullOrWhiteSpace($idMatch.Groups[1].Value)) {
-                  $idMatch.Groups[1].Value.Trim()
-                } else { "" }
-
-                $afterComma = if ($t.Contains(",")) { $t.Substring($t.LastIndexOf(",") + 1) } else { $t }
-                $cleanName = Sanitize-ChannelName $afterComma
-                $cleanId   = Sanitize-ChannelName $(if ($rawId) { $rawId } else { $cleanName })
-                if ([string]::IsNullOrWhiteSpace($cleanId)) { $cleanId = $cleanName }
-
-                $channels.Add([PSCustomObject]@{
-                  Id    = $cleanId
-                  Name  = $cleanName
-                  Group = $pendingGroup
-                }) | Out-Null
-              }
-            }
-          }
-
-          if ($channels.Count -eq 0) {
-            $channels.Add([PSCustomObject]@{
-              Id    = "Default-Channel"
-              Name  = "Default Channel"
-              Group = "General"
-            }) | Out-Null
-          }
-
-          $sb = New-Object System.Text.StringBuilder
-          [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
-          [void]$sb.AppendLine('<tv generator-info-name="Sky-Style-EPG-Generator">')
-
-          $seenIds = @{}
-          foreach ($ch in $channels) {
-            if (-not $seenIds.ContainsKey($ch.Id)) {
-              $seenIds[$ch.Id] = $true
-              [void]$sb.AppendFormat('  <channel id="{0}">', (Escape-Xml $ch.Id)).AppendLine()
-              [void]$sb.AppendFormat('    <display-name>{0}</display-name>', (Escape-Xml $ch.Name)).AppendLine()
-              [void]$sb.AppendLine('  </channel>')
-            }
-          }
-
-          $nowUtc = [datetime]::UtcNow.Date.AddHours([datetime]::UtcNow.Hour)
-          $slotHours = 3
-          $totalSlots = [int](72 / $slotHours)
-
-          $slotsByCategory = @{
-            "News"          = @("Morning Bulletin", "World News Desk", "Market & Policy Report", "Evening Briefing", "International Round-Up", "Late Night Dispatch")
-            "Sports"        = @("Matchday Build-Up", "Live Championship Action", "Post-Match Analysis", "Sports Highlights", "Club & League Roundup", "Night Sports Desk")
-            "Movies"        = @("Feature Film Showcase", "Cinema Classics", "Prime Time Premiere", "Action & Thriller Feature", "Drama & Storyteller Slot", "Late Cinema Feature")
-            "Music"         = @("Non-Stop Hits", "Chart & Soundtracks", "Live Sessions & Clips", "Decade & Artist Spotlight", "Rhythm & Melodies", "Late Groove Selection")
-            "Entertainment" = @("Daily Variety & Talk", "Primetime Special", "Lifestyle & Culture", "Series Marathon", "Weekend Showcase", "Late Night Entertainment")
-            "General"       = @("Primetime Schedule", "Featured Broadcast", "Daily Programme Block", "Special Feature", "Evening Lineup", "Overnight Schedule")
-          }
-
-          $seenProgIds = @{}
-          foreach ($ch in $channels) {
-            if ($seenProgIds.ContainsKey($ch.Id)) { continue }
-            $seenProgIds[$ch.Id] = $true
-
-            $catKey = "General"
-            foreach ($k in $slotsByCategory.Keys) {
-              if ($ch.Group -match [regex]::Escape($k)) { $catKey = $k; break }
-            }
-            $pool = $slotsByCategory[$catKey]
-
-            for ($i = 0; $i -lt $totalSlots; $i++) {
-              $st = $nowUtc.AddHours($i * $slotHours)
-              $sp = $st.AddHours($slotHours)
-              $progTitle = $pool[$i % $pool.Count]
-              $fullTitle = "{0} - {1}" -f $ch.Name, $progTitle
-              $fullDesc  = "{0} on {1} ({2}) scheduled {3} to {4} +0800." -f $progTitle, $ch.Name, $ch.Group, $st.ToUniversalTime().AddHours(8).ToString("HH:mm"), $sp.ToUniversalTime().AddHours(8).ToString("HH:mm")
-
-              [void]$sb.AppendFormat('  <programme start="{0}" stop="{1}" channel="{2}">',
-                (Format-XmlTvTime $st),
-                (Format-XmlTvTime $sp),
-                (Escape-Xml $ch.Id)).AppendLine()
-              [void]$sb.AppendFormat('    <title lang="en">{0}</title>', (Escape-Xml $fullTitle)).AppendLine()
-              [void]$sb.AppendFormat('    <desc lang="en">{0}</desc>', (Escape-Xml $fullDesc)).AppendLine()
-              [void]$sb.AppendFormat('    <category lang="en">{0}</category>', (Escape-Xml $ch.Group)).AppendLine()
-              [void]$sb.AppendLine('  </programme>')
-            }
-          }
-
-          [void]$sb.AppendLine('</tv>')
-
-          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText($epgPath, $sb.ToString(), $utf8NoBom)
-          Write-Output ("Generated 72h EPG for {0} unique channels ({1} slots/ch)." -f $seenProgIds.Count, $totalSlots)
-
-      - name: Commit and push updated EPG
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add merged_epg.xml
-          if (-not (git diff --cached --quiet)) {
-            git commit -m "chore: generate gapless 72h EPG with clean channel names"
-            git push origin main
-          }
-        shell: pwsh
+  - name: Validate Master Assets
+    shell: pwsh
+    run: |
+      $ErrorActionPreference = 'Stop'
+      if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) {
+        throw 'Missing merged_playlist.m3u or merged_epg.xml'
+      }
+      [xml]$checkXml = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
+      $mLines = Get-Content -Path 'merged_playlist.m3u' -Encoding UTF8
+      $extCount = @($mLines | Where-Object { $_.Trim() -like '#EXTINF:*' }).Count
+      Write-Output "Verified M3U entries: $extCount | EPG channels: $($checkXml.SelectNodes('//channel').Count) | Programmes: $($checkXml.SelectNodes('//programme').Count)"
