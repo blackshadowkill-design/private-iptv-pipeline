@@ -1,33 +1,38 @@
 name: IPTV Master Pipeline
 
 on:
-schedule:
-- cron: '0 */6 * * *'
-workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
 
 concurrency:
-group: iptv-master-pipeline-${{ github.ref }}
-cancel-in-progress: true
+  group: iptv-master-pipeline-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
-contents: write
+  contents: write
 
 jobs:
-build-and-sync:
-runs-on: ubuntu-latest
-timeout-minutes: 15
-steps:
-  - name: Checkout Repository
-    uses: actions/checkout@v4
+  build-and-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-  - name: Validate Master Assets
-    shell: pwsh
-    run: |
-      $ErrorActionPreference = 'Stop'
-      if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) {
-        throw 'Missing merged_playlist.m3u or merged_epg.xml'
-      }
-      [xml]$checkXml = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
-      $mLines = Get-Content -Path 'merged_playlist.m3u' -Encoding UTF8
-      $extCount = @($mLines | Where-Object { $_.Trim() -like '#EXTINF:*' }).Count
-      Write-Output "Verified M3U entries: $extCount | EPG channels: $($checkXml.SelectNodes('//channel').Count) | Programmes: $($checkXml.SelectNodes('//programme').Count)"
+      - name: Audit Playlist & 72h Sky TV EPG
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) {
+            throw 'Missing merged_playlist.m3u or merged_epg.xml'
+          }
+          $mLines = Get-Content -Path 'merged_playlist.m3u' -Encoding UTF8
+          $ext = @($mLines | Where-Object { $_.Trim() -like '#EXTINF:*' })
+          $eRaw = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
+          $pCnt = ([regex]::Matches($eRaw, '<programme\b')).Count
+          $sCnt = ([regex]::Matches($eRaw, '<rating\s+system="Sky"')).Count
+          if ($ext.Count -eq 0 -or $pCnt -eq 0 -or $sCnt -eq 0) {
+            throw "Audit failed: channels=$($ext.Count), programmes=$pCnt, sky=$sCnt"
+          }
+          Write-Output "Audit Passed -> Channels: $($ext.Count) | Programmes: $pCnt | Sky Ratings: $sCnt"
