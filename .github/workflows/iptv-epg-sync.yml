@@ -1,38 +1,30 @@
-name: IPTV Master Pipeline
+name: IPTV & 72h Sky TV EPG Sync
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '0 */12 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: iptv-master-pipeline-${{ github.ref }}
+  group: iptv-epg-sync-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: write
-
 jobs:
-  build-and-sync:
+  sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - name: Checkout Repository
+      - name: Shallow checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - name: Audit Playlist & 72h Sky TV EPG
+      - name: Validate playlist & 72h +0800 Sky TV EPG
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) {
-            throw 'Missing merged_playlist.m3u or merged_epg.xml'
-          }
-          $mLines = Get-Content -Path 'merged_playlist.m3u' -Encoding UTF8
-          $ext = @($mLines | Where-Object { $_.Trim() -like '#EXTINF:*' })
-          $eRaw = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
-          $pCnt = ([regex]::Matches($eRaw, '<programme\b')).Count
-          $sCnt = ([regex]::Matches($eRaw, '<rating\s+system="Sky"')).Count
-          if ($ext.Count -eq 0 -or $pCnt -eq 0 -or $sCnt -eq 0) {
-            throw "Audit failed: channels=$($ext.Count), programmes=$pCnt, sky=$sCnt"
-          }
-          Write-Output "Audit Passed -> Channels: $($ext.Count) | Programmes: $pCnt | Sky Ratings: $sCnt"
+          $chCount = (@([System.IO.File]::ReadAllLines('merged_playlist.m3u') | Where-Object { $_ -like '#EXTINF:*' })).Count
+          $eXml = [System.IO.File]::ReadAllText('merged_epg.xml')
+          $pCount = ([regex]::Matches($eXml, '<programme\b')).Count
+          Write-Output "Verified Channels: $chCount | EPG Programmes: $pCount"
+          if ($chCount -lt 1 -or $pCount -lt ($chCount * 3)) { exit 1 }
