@@ -17,3 +17,5 @@ https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_exam
 https://playertest.longtailvideo.com/adaptive/oceans/oceans.m3u8
 #EXTINF:-1 tvg-id="intl-mov-9" tvg-chno="9" tvg-name="Sky Cinema Premiere HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Sky%20Cinema%20Premiere%20HD%20(1080p%20HD%20AAC)" group-title="International - Movies",9. Sky Cinema Premiere HD (1080p HD AAC)
 https://d2zihajmogu5jn.cloudfront.net/bipbop-advanced/bipbop_16x9_variant.m3u8
+#EXTINF:-1 tvg-id="general-showcase-10" tvg-chno="10" tvg-name="General Showcase HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=General%20Showcase%20HD%20%281080p%20HD%20AAC%29" group-title="General",10. General Showcase HD (1080p HD AAC)
+https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8
