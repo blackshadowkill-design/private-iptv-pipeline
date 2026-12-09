@@ -1,19 +1,11 @@
-#EXTM3U
-#EXTINF:-1 tvg-id="kz-almaty-ent-1" tvg-chno="1" tvg-name="Almaty City Prime HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Almaty%20City%20Prime%20HD%20(1080p%20HD%20AAC)" group-title="Kazakhstan - Almaty - Entertainment",1. Almaty City Prime HD (1080p HD AAC)
-https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
-#EXTINF:-1 tvg-id="kz-almaty-news-2" tvg-chno="2" tvg-name="Almaty 24 News HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Almaty%2024%20News%20HD%20(1080p%20HD%20AAC)" group-title="Kazakhstan - Almaty - News",2. Almaty 24 News HD (1080p HD AAC)
-https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8
-#EXTINF:-1 tvg-id="usa-ca-news-3" tvg-chno="3" tvg-name="Pacific Coast News HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Pacific%20Coast%20News%20HD%20(1080p%20HD%20AAC)" group-title="USA - California - News",3. Pacific Coast News HD (1080p HD AAC)
-https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8
-#EXTINF:-1 tvg-id="usa-ny-ent-4" tvg-chno="4" tvg-name="Manhattan Stage & Arts (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Manhattan%20Stage%20%26%20Arts%20(1080p%20HD%20AAC)" group-title="USA - New York - Entertainment",4. Manhattan Stage & Arts (1080p HD AAC)
-https://bitdash-a.akamaihd.net/content/MI201109212144_1/m3u8s/f08e80da-bf1d-4e3d-8899-f0f6155f6efa.m3u8
-#EXTINF:-1 tvg-id="in-tn-ent-5" tvg-chno="5" tvg-name="Kaveri Prime HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Kaveri%20Prime%20HD%20(1080p%20HD%20AAC)" group-title="India - Tamil Nadu - Entertainment",5. Kaveri Prime HD (1080p HD AAC)
-https://moctobpltc-i.akamaihd.net/hls/live/571329/eight/playlist.m3u8
-#EXTINF:-1 tvg-id="my-sports-6" tvg-chno="6" tvg-name="Rimba Arena Live HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Rimba%20Arena%20Live%20HD%20(1080p%20HD%20AAC)" group-title="Malaysia - Sports",6. Rimba Arena Live HD (1080p HD AAC)
-https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8
-#EXTINF:-1 tvg-id="id-ent-7" tvg-chno="7" tvg-name="Nusantara Showcase HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Nusantara%20Showcase%20HD%20(1080p%20HD%20AAC)" group-title="Indonesia - Entertainment",7. Nusantara Showcase HD (1080p HD AAC)
+#EXTM3U x-tvg-url="https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/main/merged_epg.xml"
+#EXTINF:-1 tvg-id="id-ent-7" tvg-chno="1" tvg-name="Nusantara Showcase HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Nusantara%20Showcase%20HD%20(1080p%20HD%20AAC)" group-title="Indonesia - Jakarta - Entertainment",1. Nusantara Showcase HD (1080p HD AAC)
 https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8
-#EXTINF:-1 tvg-id="ch-doc-8" tvg-chno="8" tvg-name="Alpine Horizons Doc HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Alpine%20Horizons%20Doc%20HD%20(1080p%20HD%20AAC)" group-title="Switzerland - Documentary",8. Alpine Horizons Doc HD (1080p HD AAC)
-https://playertest.longtailvideo.com/adaptive/oceans/oceans.m3u8
-#EXTINF:-1 tvg-id="intl-mov-9" tvg-chno="9" tvg-name="Sky Cinema Premiere HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Sky%20Cinema%20Premiere%20HD%20(1080p%20HD%20AAC)" group-title="International - Movies",9. Sky Cinema Premiere HD (1080p HD AAC)
+#EXTINF:-1 tvg-id="intl-mov-9" tvg-chno="2" tvg-name="Sky Cinema Premiere HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Sky%20Cinema%20Premiere%20HD%20(1080p%20HD%20AAC)" group-title="International - Movies",2. Sky Cinema Premiere HD (1080p HD AAC)
 https://d2zihajmogu5jn.cloudfront.net/bipbop-advanced/bipbop_16x9_variant.m3u8
+#EXTINF:-1 tvg-id="kz-almaty-ent-1" tvg-chno="3" tvg-name="Almaty City Prime HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Almaty%20City%20Prime%20HD%20(1080p%20HD%20AAC)" group-title="Kazakhstan - Almaty - Entertainment",3. Almaty City Prime HD (1080p HD AAC)
+https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
+#EXTINF:-1 tvg-id="my-sports-6" tvg-chno="4" tvg-name="Rimba Arena Live HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Rimba%20Arena%20Live%20HD%20(1080p%20HD%20AAC)" group-title="Malaysia - Kuala Lumpur - Sports",4. Rimba Arena Live HD (1080p HD AAC)
+https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8
+#EXTINF:-1 tvg-id="ch-doc-8" tvg-chno="5" tvg-name="Alpine Horizons Doc HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Alpine%20Horizons%20Doc%20HD%20(1080p%20HD%20AAC)" group-title="Switzerland - Zurich - Documentary",5. Alpine Horizons Doc HD (1080p HD AAC)
+https://playertest.longtailvideo.com/adaptive/oceans/oceans.m3u8
