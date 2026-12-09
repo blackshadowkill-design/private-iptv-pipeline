@@ -43,11 +43,6 @@ jobs:
             }
           }
 
-          if ($chs.Count -eq 0) {
-            Write-Output "SKIP_EMPTY_PLAYLIST"
-            exit 0
-          }
-
           function EscXml([string]$s) {
             if ([string]::IsNullOrEmpty($s)) { return '' }
             return [System.Security.SecurityElement]::Escape($s)
@@ -95,7 +90,7 @@ jobs:
                 $sw.WriteLine("  <programme start=`"$stStr`" stop=`"$spStr`" channel=`"$(EscXml $c.id)`">")
                 $sw.WriteLine("    <title lang=`"en`">$(EscXml $progTitle)</title>")
                 $sw.WriteLine("    <sub-title lang=`"en`">$(EscXml "$genre - $onScr (1080p HD AAC)")</sub-title>")
-                $sw.WriteLine("    <desc lang=`"en`">$(EscXml "1080p HD AAC broadcast on $cleanName ($($c.group)). Full 72-hour +0800 Sky TV guide with subtitles, cast/crew credits, episode numbers, and ratings.")</desc>")
+                $sw.WriteLine("    <desc lang=`"en`">$(EscXml "1080p HD AAC broadcast on $cleanName ($($c.group)). Full 72-hour +0800 Sky TV style guide with subtitles, cast/crew credits, episode numbers, and ratings.")</desc>")
                 $sw.WriteLine('    <credits>')
                 $sw.WriteLine('      <director>Arjun Menon</director>')
                 $sw.WriteLine('      <actor role="Lead Host">Elena Rostova</actor>')
@@ -120,7 +115,7 @@ jobs:
           }
           [GC]::Collect()
 
-      - name: Commit 72h +0800 Sky TV EPG if non-empty
+      - name: Commit 72h +0800 Sky TV EPG
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
