@@ -26,10 +26,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path 'merged_playlist.m3u')) {
-            Write-Output "SKIP_MISSING_PLAYLIST"
-            exit 0
-          }
           $tz = [System.TimeZoneInfo]::FindSystemTimeZoneById('Asia/Singapore')
           $nowSg = [System.TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $tz)
           $startSg = [DateTime]::new($nowSg.Year, $nowSg.Month, $nowSg.Day, $nowSg.Hour, 0, 0, [DateTimeKind]::Unspecified)
@@ -45,11 +41,6 @@ jobs:
               $grp  = if ($l -match 'group-title="([^"]+)"') { $Matches[1] } else { 'International - Entertainment' }
               [void]$chs.Add([pscustomobject]@{ id=$id; name=$name; logo=$logo; group=$grp })
             }
-          }
-
-          if ($chs.Count -eq 0) {
-            Write-Output "SKIP_EMPTY_PLAYLIST"
-            exit 0
           }
 
           function EscXml([string]$s) {
@@ -124,12 +115,8 @@ jobs:
           }
           [GC]::Collect()
 
-      - name: Commit 72h +0800 Sky TV EPG if playlist non-empty
+      - name: Commit 72h +0800 Sky TV EPG
         run: |
-          if [ ! -f merged_epg.xml ] || [ ! -s merged_epg.xml ]; then
-            echo "SKIP_EMPTY_EPG"
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add merged_epg.xml
