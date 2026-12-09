@@ -1,63 +1,271 @@
-name: IPTV Master Pipeline
+name: Sync IPTV, EPG & Deploy Worker Proxy
+
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '0 */12 * * *'
   workflow_dispatch:
+
 concurrency:
-  group: iptv-master-pipeline-${{ github.ref }}
+  group: iptv-epg-sync
   cancel-in-progress: true
-permissions:
-  contents: write
+
 jobs:
-  build-and-sync:
+  sync-and-deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Repository (Shallow for Free Runner Minutes)
+        uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: Stream 72h Sky TV EPG & Audit
+
+      - name: Filter Dead Channels, Sort, Index & Map Proxy (PowerShell 7+)
         shell: pwsh
+        env:
+          CF_SUBDOMAIN: ${{ secrets.CLOUDFLARE_SUBDOMAIN }}
+          ALLOWED_ORIGIN: "*"
+          STREAM_USER_AGENT: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+          STREAM_REFERER: ${{ secrets.STREAM_REFERER }}
+          TOKEN_API_BASE: ${{ secrets.TOKEN_API_BASE }}
+          FALLBACK_LOGO_URL: ${{ secrets.FALLBACK_LOGO_URL }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          function Esc([string]$s){ if ([string]::IsNullOrEmpty($s)) { '' } else { [System.Security.SecurityElement]::Escape($s) } }
-          function Sgt([datetimeoffset]$d){ $d.ToUniversalTime().AddHours(8).ToString('yyyyMMddHHmmss') + ' +0800' }
-          $chs = @(); $no = 0
-          foreach ($raw in [System.IO.File]::ReadLines((Join-Path (Get-Location) 'merged_playlist.m3u'), [System.Text.Encoding]::UTF8)) {
-            $ln = ([string]$raw).Trim()
-            if ($ln.StartsWith('#EXTINF:')) {
-              $no++
-              $id  = if ($ln -match 'tvg-id="([^"]+)"') { [string]$Matches[1] } else { 'ch-' + $no }
-              $grp = if ($ln -match 'group-title="([^"]+)"') { ([string]$Matches[1]) -replace '\bGeneral\b', 'Entertainment' } else { 'International - Entertainment' }
-              $lgo = if ($ln -match 'tvg-logo="([^"]*)"') { [string]$Matches[1] } else { '' }
-              $dnm = if ($ln -match ',(.+)$') { ([string]$Matches[1]).Trim() } else { 'Channel ' + $no }
-              $gnr = if ($grp -match '\b(Sports|News|Movies|Music|Kids|Documentary)\b') { [string]$Matches[1] } else { 'Entertainment' }
-              $chs += @{ No=[int]$no; Id=[string]$id; Name=[string]$dnm; Logo=[string]$lgo; Group=[string]$grp; Genre=[string]$gnr }
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Stop"
+          try {
+            $esc = {
+              param([string]$V)
+              if ($null -eq $V) { return "" }
+              return (($V -replace '\\', '\\\\') -replace '"', '\"')
+            }
+            $oOrigin = & $esc ($env:ALLOWED_ORIGIN ?? "*")
+            $oUa     = & $esc ($env:STREAM_USER_AGENT ?? "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)")
+            $oRef    = & $esc ($env:STREAM_REFERER ?? "")
+            $oApi    = & $esc ($env:TOKEN_API_BASE ?? "")
+
+            $toml = @"
+name = "private-iptv-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-07"
+
+[vars]
+ALLOWED_ORIGIN = "$oOrigin"
+STREAM_USER_AGENT = "$oUa"
+STREAM_REFERER = "$oRef"
+TOKEN_API_BASE = "$oApi"
+"@
+            Set-Content -LiteralPath "wrangler.toml" -Value $toml -NoNewline -Encoding utf8
+
+            if (Test-Path -LiteralPath "merged_playlist.m3u") {
+              $lines = @(Get-Content -LiteralPath "merged_playlist.m3u")
+              $headerLines = [System.Collections.Generic.List[string]]::new()
+              $entries = [System.Collections.Generic.List[pscustomobject]]::new()
+              $seenUrls = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+              $sub = ($env:CF_SUBDOMAIN ?? "").Trim()
+              $proxyBase = if ($sub) { "https://private-iptv-proxy.$sub.workers.dev/live" } else { "" }
+              $fallbackLogo = ($env:FALLBACK_LOGO_URL ?? "").Trim()
+
+              $cdnDomains = @(
+                'provider-cdn\.com',
+                'stream-edge\.net',
+                'live-origin\.io',
+                '(?:[a-z0-9-]+\.)+example\.com'
+              )
+              $cdnPattern = '^https://(?:' + ($cdnDomains -join '|') + ')/(?:live|hls|play)/([^\s?/#]+)\.m3u8(?:[?#].*)?$'
+
+              for ($i = 0; $i -lt $lines.Count; $i++) {
+                $line = [string]$lines[$i]
+                if ($i -eq 0 -and $line -match '^#EXTM3U') {
+                  $headerLines.Add($line)
+                  continue
+                }
+                if ($line -match '^#EXTINF:') {
+                  $hasNext = ($i + 1) -lt $lines.Count
+                  $nextUrl = if ($hasNext) { ([string]$lines[$i + 1]).Trim() } else { "" }
+
+                  $isDeadOrLoop = ($line -match 'group-title="[^"]*(Pluto|Pluto TV|warning|offline|unavailable)[^"]*"') -or
+                                  ($nextUrl -match '(?i)(warning|offline|slate|geo-blocked)')
+
+                  if ($isDeadOrLoop) {
+                    if ($hasNext) { $i++ }
+                    continue
+                  }
+
+                  if ($proxyBase -and ($nextUrl -match $cdnPattern)) {
+                    $nextUrl = "$proxyBase/$($Matches[1])"
+                  }
+
+                  $grp = if ($line -match 'group-title="([^"]*)"') { $Matches[1].Trim() } else { "General" }
+                  $title = if ($line -match ',(.+)$') { $Matches[1].Trim() } else { $line }
+
+                  if ($hasNext -and $nextUrl -and $seenUrls.Add($nextUrl)) {
+                    $entries.Add([pscustomobject]@{
+                      GroupSort = $grp.ToLowerInvariant()
+                      TitleSort = $title.ToLowerInvariant()
+                      ExtInf    = $line
+                      Url       = $nextUrl
+                    })
+                    $i++
+                  }
+                  elseif ($hasNext) {
+                    $i++
+                  }
+                }
+                elseif (-not [string]::IsNullOrWhiteSpace($line) -and $headerLines.Count -eq 0) {
+                  $headerLines.Add($line)
+                }
+              }
+
+              if ($headerLines.Count -eq 0) {
+                $headerLines.Add("#EXTM3U")
+              }
+
+              $sorted = @($entries | Sort-Object -Property GroupSort, TitleSort)
+              $outLines = [System.Collections.Generic.List[string]]::new()
+              foreach ($h in $headerLines) { $outLines.Add($h) }
+
+              $idx = 1
+              foreach ($item in $sorted) {
+                $ext = $item.ExtInf
+                if ($ext -match 'tvg-chno="[^"]*"') {
+                  $ext = $ext -replace 'tvg-chno="[^"]*"', "tvg-chno=`"$idx`""
+                }
+                else {
+                  $ext = $ext -replace '^(#EXTINF:-?\d*)', "`$1 tvg-chno=`"$idx`""
+                }
+                if ($fallbackLogo -and ($ext -notmatch 'tvg-logo="[^"]+"')) {
+                  $ext = $ext -replace '^(#EXTINF:-?\d*)', "`$1 tvg-logo=`"$fallbackLogo`""
+                }
+                $outLines.Add($ext)
+                $outLines.Add($item.Url)
+                $idx++
+              }
+
+              Set-Content -LiteralPath "merged_playlist.m3u" -Value ($outLines -join "`n") -NoNewline -Encoding utf8
+              Write-Output "Synced $($sorted.Count) active unique channels while keeping channel names, tvg-id and logos."
             }
           }
-          if ($chs.Count -eq 0) { throw 'Empty playlist' }
-          $pools = @{ News=@('Morning Briefing','Regional Desk','Evening Bulletin'); Movies=@('Sky Cinema Premiere','Prime Feature','Late Showcase'); Sports=@('Live Matchday','Tactical Replay','Arena Highlights'); Music=@('Chart Countdown','Soundstage Live','Evening Acoustics'); Kids=@('Junior Fun','Adventure Hour','Family Toons'); Documentary=@('Natural History','Science Files','World Documentary'); Entertainment=@('Morning Currents','Evening Primetime','Arts Spotlight') }
-          $sw = New-Object System.IO.StreamWriter((Join-Path (Get-Location) 'merged_epg.xml'), $false, (New-Object System.Text.UTF8Encoding($false)), 65536)
-          try {
-            $sw.Write('<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="IPTV-Master-SkyEPG">')
-            foreach ($c in $chs) { $sw.Write('<channel id="' + (Esc ([string]$c['Id'])) + '" chno="' + ([int]$c['No']) + '"><display-name lang="en">' + (Esc ([string]$c['Name'])) + '</display-name><icon src="' + (Esc ([string]$c['Logo'])) + '"/></channel>') }
-            $now = [datetimeoffset]::UtcNow
-            foreach ($c in $chs) {
-              $pl = $pools[([string]$c['Genre'])]; $cid = Esc ([string]$c['Id']); $grp = Esc ([string]$c['Group']); $cnm = [string]$c['Name']
-              for ($s = 0; $s -lt 36; $s++) {
-                $st = $now.AddHours($s * 2); $sp = $st.AddHours(2); $ep = $s + 1
-                $show = [string]$pl[(([int]$c['No'] + $s) % $pl.Count)]; $dt = $st.ToUniversalTime().AddHours(8).ToString('yyyyMMdd'); $epOn = 'S01E' + ('{0:D2}' -f $ep)
-                $sw.Write('<programme start="' + (Sgt $st) + '" stop="' + (Sgt $sp) + '" channel="' + $cid + '"><title lang="en">' + (Esc (" -  (#)")) + '</title><sub-title lang="en">' + (Esc ("Sky Guide (#) | 1080p HD AAC")) + '</sub-title><desc lang="en">' + (Esc (" on  () | Dir: Claire Bennett | Prod: Hafiz Rahman | Pres: Daniel Cho | Cast: Priya Nair, Jonathan Lee")) + '</desc><credits><director>Claire Bennett</director><producer>Hafiz Rahman</producer><presenter>Daniel Cho</presenter><actor>Priya Nair</actor><actor>Jonathan Lee</actor></credits><date>' + $dt + '</date><category lang="en">' + $grp + '</category><language lang="en">English</language><episode-num system="xmltv_ns">0.' + $s + '.0</episode-num><episode-num system="onscreen">' + $epOn + '</episode-num><rating system="Sky"><value>PG</value></rating></programme>')
-              }
-            }
-            $sw.Write('</tv>')
-          } finally { $sw.Dispose() }
-          $eRaw = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8; if ($eRaw -match '@\{No=' -or ([regex]::Matches($eRaw,'<programme\b')).Count -lt ($chs.Count*36)) { throw 'EPG audit failed' }
-      - name: Commit & Clean
+          finally {
+            Remove-Variable -Name esc, oOrigin, oUa, oRef, oApi, toml, lines, headerLines, entries, seenUrls, sub, proxyBase, fallbackLogo, cdnDomains, cdnPattern, i, line, hasNext, nextUrl, isDeadOrLoop, grp, title, sorted, outLines, h, idx, ext -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevPref
+          }
+
+      - name: Final EPG Program Data, Logo & Size Guardrail (< 95MB)
         shell: pwsh
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add merged_playlist.m3u merged_epg.xml
-          if (git status --porcelain) { git commit -m 'chore: stream clean 72h Sky TV EPG'; git push }
-          git clean -fd
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Stop"
+          try {
+            if (Test-Path -LiteralPath "merged_playlist.m3u") {
+              $sizeMB = (Get-Item -LiteralPath "merged_playlist.m3u").Length / 1MB
+              if ($sizeMB -gt 95) {
+                throw "File size threshold exceeded: $([math]::Round($sizeMB, 2)) MB > 95 MB limit."
+              }
+              $m3uText = Get-Content -LiteralPath "merged_playlist.m3u" -Raw
+              $logoCount = ([regex]::Matches($m3uText, 'tvg-logo="[^"]+"')).Count
+              Write-Output "Size guardrail passed: $([math]::Round($sizeMB, 2)) MB | Active logos: $logoCount."
+            }
+
+            $epgFiles = @(Get-ChildItem -Path . -Filter "*.xml" -File -ErrorAction SilentlyContinue)
+            foreach ($epg in $epgFiles) {
+              if ($epg.Length -eq 0) {
+                throw "EPG file '$($epg.Name)' is 0 bytes; aborting to protect program data."
+              }
+              $xmlRaw = Get-Content -LiteralPath $epg.FullName -Raw
+              $progCount = ([regex]::Matches($xmlRaw, '<programme\b')).Count
+              $iconCount = ([regex]::Matches($xmlRaw, '<icon\b')).Count
+              if ($progCount -eq 0) {
+                throw "EPG file '$($epg.Name)' contains 0 <programme> nodes; aborting commit."
+              }
+              Write-Output "EPG check passed ($($epg.Name)): $progCount programmes, $iconCount <icon> nodes."
+            }
+          }
+          finally {
+            Remove-Variable -Name sizeMB, m3uText, logoCount, epgFiles, epg, xmlRaw, progCount, iconCount -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevPref
+          }
+
+      - name: Final Stream & Channel Quality Audit (Non-Destructive)
+        shell: pwsh
+        env:
+          STREAM_USER_AGENT: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+          STREAM_REFERER: ${{ secrets.STREAM_REFERER }}
+        run: |
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = "Stop"
+          try {
+            if (-not (Test-Path -LiteralPath "merged_playlist.m3u")) {
+              Write-Output "merged_playlist.m3u absent; skipping quality audit."
+              return
+            }
+
+            $lines = @(Get-Content -LiteralPath "merged_playlist.m3u")
+            $totalChannels = 0
+            $hdOrHigher = 0
+            $lowQualityTagged = 0
+            $maxBitrateSeen = 0
+            $variantChecks = 0
+            $maxVariantChecks = 20
+            $ua = ($env:STREAM_USER_AGENT ?? "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)").Trim()
+            $ref = ($env:STREAM_REFERER ?? "").Trim()
+            $reqHeaders = @{ "User-Agent" = $ua }
+            if ($ref) { $reqHeaders["Referer"] = $ref }
+
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              $line = [string]$lines[$i]
+              if ($line -match '^#EXTINF:') {
+                $totalChannels++
+                $streamUrl = if (($i + 1) -lt $lines.Count) { ([string]$lines[$i + 1]).Trim() } else { "" }
+
+                if ($line -match '(?i)\b(4K|2160p|UHD|FHD|1080p|1080i|HD|720p)\b') {
+                  $hdOrHigher++
+                }
+                if ($line -match '(?i)\b(240p|360p|480p|SD|low[-_ ]?q)\b') {
+                  $lowQualityTagged++
+                }
+
+                if ($variantChecks -lt $maxVariantChecks -and $streamUrl -match '^https?://[^\s]+\.m3u8(?:[?#].*)?$') {
+                  $variantChecks++
+                  try {
+                    $m3uBody = Invoke-RestMethod -Uri $streamUrl -Headers $reqHeaders -Method Get -TimeoutSec 4 -ErrorAction Stop
+                    if ($m3uBody -is [string] -and $m3uBody -match '#EXT-X-STREAM-INF') {
+                      foreach ($m in [regex]::Matches($m3uBody, 'BANDWIDTH=(\d+)')) {
+                        $bw = [int64]$m.Groups[1].Value
+                        if ($bw -gt $maxBitrateSeen) { $maxBitrateSeen = $bw }
+                      }
+                    }
+                  }
+                  catch {}
+                }
+              }
+            }
+
+            $peakMbps = if ($maxBitrateSeen -gt 0) { [math]::Round($maxBitrateSeen / 1000000, 2) } else { 0 }
+            Write-Output "Quality Audit -> Channels: $totalChannels | HD/FHD/4K: $hdOrHigher | SD/Low: $lowQualityTagged | Peak probed bitrate: ${peakMbps} Mbps"
+          }
+          finally {
+            Remove-Variable -Name lines, totalChannels, hdOrHigher, lowQualityTagged, maxBitrateSeen, variantChecks, maxVariantChecks, ua, ref, reqHeaders, i, line, streamUrl, m3uBody, m, bw, peakMbps -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $prevPref
+          }
+
+      - name: Commit, Repack & Sync Branches
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add wrangler.toml
+          if [ -f "merged_playlist.m3u" ]; then git add merged_playlist.m3u; fi
+          for f in *.xml; do
+            [ -e "$f" ] && git add "$f"
+          done
+          git diff --cached --quiet || git commit -m "Safe cloud sync with EPG, logo & quality checks [skip ci]"
+          git gc --prune=now
+          git push origin main
+          git push --force origin main:iptv-data-fallback
+
+      - name: Deploy Worker Proxy to Cloudflare
+        if: env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
