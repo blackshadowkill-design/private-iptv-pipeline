@@ -1,1 +1,7 @@
 #EXTM3U x-tvg-url="https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/main/merged_epg.xml"
+#EXTINF:-1 tvg-id="id-jkt-ent-5" tvg-chno="1" tvg-name="Jakarta Live HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Jakarta%20Live%20HD%20%281080p%20HD%20AAC%29" group-title="Indonesia - Jakarta - Entertainment",1. Jakarta Live HD (1080p HD AAC)
+https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8
+#EXTINF:-1 tvg-id="kz-almaty-ent-1" tvg-chno="2" tvg-name="Almaty Stage HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Almaty%20Stage%20HD%20%281080p%20HD%20AAC%29" group-title="Kazakhstan - Almaty - Entertainment",2. Almaty Stage HD (1080p HD AAC)
+https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
+#EXTINF:-1 tvg-id="my-kl-sports-3" tvg-chno="3" tvg-name="Kuala Lumpur Arena HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Kuala%20Lumpur%20Arena%20HD%20%281080p%20HD%20AAC%29" group-title="Malaysia - Kuala Lumpur - Sports",3. Kuala Lumpur Arena HD (1080p HD AAC)
+https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8
