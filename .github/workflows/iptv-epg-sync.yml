@@ -24,15 +24,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) {
-            throw 'Missing merged_playlist.m3u or merged_epg.xml'
-          }
+          if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) { throw 'Missing merged_playlist.m3u or merged_epg.xml' }
           $mLines = Get-Content -Path 'merged_playlist.m3u' -Encoding UTF8
           $ext = @($mLines | Where-Object { $_.Trim() -like '#EXTINF:*' })
+          if ($ext -match 'group-title="[^"]*\bGeneral\b') { throw 'Found forbidden General group' }
           $eRaw = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
           $pCnt = ([regex]::Matches($eRaw, '<programme\b')).Count
           $sCnt = ([regex]::Matches($eRaw, '<rating\s+system="Sky"')).Count
-          if ($ext.Count -eq 0 -or $pCnt -eq 0 -or $sCnt -eq 0) {
-            throw "Audit failed: channels=$($ext.Count), programmes=$pCnt, sky=$sCnt"
-          }
+          if ($ext.Count -eq 0 -or $pCnt -lt ($ext.Count * 36) -or $sCnt -lt $pCnt) { throw "Audit failed: channels=$($ext.Count), programmes=$pCnt, sky=$sCnt" }
           Write-Output "Audit Passed -> Channels: $($ext.Count) | Programmes: $pCnt | Sky Ratings: $sCnt"
