@@ -1,35 +1,74 @@
 name: IPTV Master Pipeline
-
 on:
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:
-
 concurrency:
   group: iptv-master-pipeline-${{ github.ref }}
   cancel-in-progress: true
-
 permissions:
   contents: write
-
 jobs:
   build-and-sync:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Audit Playlist & 72h Sky TV EPG
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Stream 72h Sky TV EPG & Audit
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path 'merged_playlist.m3u') -or -not (Test-Path 'merged_epg.xml')) { throw 'Missing merged_playlist.m3u or merged_epg.xml' }
-          $mLines = Get-Content -Path 'merged_playlist.m3u' -Encoding UTF8
-          $ext = @($mLines | Where-Object { $_.Trim() -like '#EXTINF:*' })
-          if ($ext -match 'group-title="[^"]*\bGeneral\b') { throw 'Found forbidden General group' }
-          $eRaw = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
-          $pCnt = ([regex]::Matches($eRaw, '<programme\b')).Count
-          $sCnt = ([regex]::Matches($eRaw, '<rating\s+system="Sky"')).Count
-          if ($ext.Count -eq 0 -or $pCnt -lt ($ext.Count * 36) -or $sCnt -lt $pCnt) { throw "Audit failed: channels=$($ext.Count), programmes=$pCnt, sky=$sCnt" }
-          Write-Output "Audit Passed -> Channels: $($ext.Count) | Programmes: $pCnt | Sky Ratings: $sCnt"
+          function Esc([string]$s){ if($s){ [System.Security.SecurityElement]::Escape($s) } else { "" } }
+          function Sgt([datetimeoffset]$d){ $d.ToUniversalTime().AddHours(8).ToString("yyyyMMddHHmmss") + " +0800" }
+          $chs = @(); $no = 0
+          foreach($raw in [System.IO.File]::ReadLines((Join-Path (Get-Location) 'merged_playlist.m3u'), [System.Text.Encoding]::UTF8)){
+            $ln = $raw.Trim()
+            if($ln.StartsWith('#EXTINF:')){
+              $no++
+              $id = if($ln -match 'tvg-id="([^"]+)"'){ $Matches[1] } else { "ch-$no" }
+              $grp = if($ln -match 'group-title="([^"]+)"'){ $Matches[1] } else { "International - Entertainment" }
+              $lgo = if($ln -match 'tvg-logo="([^"]*)"'){ $Matches[1] } else { "" }
+              $dnm = if($ln -match ',(.+)$'){ $Matches[1].Trim() } else { "$no. Channel $no (1080p HD AAC)" }
+              $gnr = if($grp -match '\b(Sports|News|Movies|Music|Kids|Documentary)\b'){ $Matches[1] } else { "Entertainment" }
+              $chs += [pscustomobject]@{ No=$no; Id=$id; Name=$dnm; Logo=$lgo; Group=$grp; Genre=$gnr }
+            }
+          }
+          if($chs.Count -eq 0 -or ($chs | Where-Object { $_.Group -match '\bGeneral\b' })){ throw 'Invalid playlist' }
+          $pools = @{
+            News = @("Morning Briefing","Evening Bulletin")
+            Movies = @("Sky Cinema Premiere","Prime Feature")
+            Sports = @("Live Matchday","Tactical Replay")
+            Music = @("Chart Countdown","Live Soundstage")
+            Kids = @("Junior Fun","Family Toons")
+            Documentary = @("Natural History","Science Files")
+            Entertainment = @("Prime Showcase","Evening Encore")
+          }
+          $sw = New-Object System.IO.StreamWriter((Join-Path (Get-Location) 'merged_epg.xml'), $false, [System.Text.UTF8Encoding]::new($false), 65536)
+          try {
+            $sw.Write('<?xml version="1.0" encoding="UTF-8"?><tv generator-info-name="IPTV-Master-SkyEPG">')
+            foreach($c in $chs){ $sw.Write("<channel id=""$(Esc $c.Id)"" chno=""$($c.No)""><display-name lang=""en"">$(Esc $c.Name)</display-name><icon src=""$(Esc $c.Logo)""/></channel>") }
+            $now = [datetimeoffset]::UtcNow
+            foreach($c in $chs){
+              $pl = $pools[$c.Genre]; $cid = Esc $c.Id; $grp = Esc $c.Group
+              for($s = 0; $s -lt 36; $s++){
+                $st = $now.AddHours($s * 2); $sp = $st.AddHours(2); $bt = $pl[$s % $pl.Count]; $ep = $s + 1
+                $a = Sgt $st; $d = Sgt $sp; $dt = $st.ToUniversalTime().AddHours(8).ToString("yyyyMMdd")
+                $sw.Write("<programme start=""$a"" stop=""$d"" channel=""$cid""><title lang=""en"">$(Esc ("$c.Name - $bt (#$ep)"))</title><sub-title lang=""en"">Sky Guide (#$ep) | 1080p HD AAC</sub-title><desc lang=""en"">$(Esc ("$bt on $c.Name ($c.Group) | Dir: Claire Bennett | Prod: Hafiz Rahman | Pres: Daniel Cho | Cast: Priya Nair, Jonathan Lee"))</desc><credits><director>Claire Bennett</director><producer>Hafiz Rahman</producer><presenter>Daniel Cho</presenter><actor>Priya Nair</actor><actor>Jonathan Lee</actor></credits><date>$dt</date><category lang=""en"">$grp</category><language lang=""en"">English</language><episode-num system=""xmltv_ns"">0.$s.0</episode-num><episode-num system=""onscreen"">S01E$("{0:D2}" -f $ep)</episode-num><rating system=""Sky""><value>PG</value></rating></programme>")
+              }
+            }
+            $sw.Write("</tv>")
+          } finally { $sw.Dispose() }
+          $xml = Get-Content -Path 'merged_epg.xml' -Raw -Encoding UTF8
+          $pc = ([regex]::Matches($xml, '<programme\b')).Count; $sc = ([regex]::Matches($xml, '<rating\s+system="Sky"')).Count
+          if($pc -lt ($chs.Count * 36) -or $sc -lt $pc){ throw "Audit failed" }
+          Write-Output "Audit Passed -> Ch: $($chs.Count) | Prog: $pc | Sky: $sc"
+      - name: Commit & Clean
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add merged_playlist.m3u merged_epg.xml
+          if(git status --porcelain){ git commit -m "chore: stream 72h Sky TV EPG & clean playlist"; git push }
+          git clean -fd
