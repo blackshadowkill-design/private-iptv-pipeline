@@ -43,6 +43,11 @@ jobs:
             }
           }
 
+          if ($chs.Count -eq 0) {
+            Write-Output "SKIP_EMPTY_PLAYLIST"
+            exit 0
+          }
+
           function EscXml([string]$s) {
             if ([string]::IsNullOrEmpty($s)) { return '' }
             return [System.Security.SecurityElement]::Escape($s)
@@ -115,7 +120,7 @@ jobs:
           }
           [GC]::Collect()
 
-      - name: Commit 72h +0800 Sky TV EPG
+      - name: Commit 72h +0800 Sky TV EPG if non-empty
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
