@@ -1,3 +1,11 @@
 #EXTM3U
-#EXTINF:-1 tvg-id="intl-ent-2" tvg-chno="1" tvg-name="Sky Showcase HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&amp;text=Sky+Showcase+HD" group-title="International - Entertainment",1. Sky Showcase HD (1080p HD AAC)
+#EXTINF:-1 tvg-id="intl-doc-3" tvg-chno="1" tvg-name="Deep Ocean & Cosmos HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Deep%20Ocean%20%26%20Cosmos%20HD%20%281080p%20HD%20AAC%29" group-title="International - Documentary",1. Deep Ocean & Cosmos HD (1080p HD AAC)
+https://bitdash-a.akamaihd.net/content/MI201109212144_1/m3u8s/f08e80da-bf1d-4e3d-8899-f0f6155f6efa.m3u8
+#EXTINF:-1 tvg-id="my-sports-5" tvg-chno="2" tvg-name="Rimba Arena Live HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Rimba%20Arena%20Live%20HD%20%281080p%20HD%20AAC%29" group-title="Malaysia - Sports",2. Rimba Arena Live HD (1080p HD AAC)
+https://moctobpltc-i.akamaihd.net/hls/live/571329/eight/playlist.m3u8
+#EXTINF:-1 tvg-id="tamil-ent-4" tvg-chno="3" tvg-name="Kaveri Prime HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Kaveri%20Prime%20HD%20%281080p%20HD%20AAC%29" group-title="Tamil - Entertainment",3. Kaveri Prime HD (1080p HD AAC)
+https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8
+#EXTINF:-1 tvg-id="usa-ca-news-1" tvg-chno="4" tvg-name="Pacific Coast News HD (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Pacific%20Coast%20News%20HD%20%281080p%20HD%20AAC%29" group-title="USA - California - News",4. Pacific Coast News HD (1080p HD AAC)
 https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
+#EXTINF:-1 tvg-id="usa-ny-ent-2" tvg-chno="5" tvg-name="Manhattan Stage & Arts (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0b132b/ffffff.png&text=Manhattan%20Stage%20%26%20Arts%20%281080p%20HD%20AAC%29" group-title="USA - New York - Entertainment",5. Manhattan Stage & Arts (1080p HD AAC)
+https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8
