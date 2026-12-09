@@ -90,7 +90,7 @@ jobs:
                 $sw.WriteLine("  <programme start=`"$stStr`" stop=`"$spStr`" channel=`"$(EscXml $c.id)`">")
                 $sw.WriteLine("    <title lang=`"en`">$(EscXml $progTitle)</title>")
                 $sw.WriteLine("    <sub-title lang=`"en`">$(EscXml "$genre - $onScr (1080p HD AAC)")</sub-title>")
-                $sw.WriteLine("    <desc lang=`"en`">$(EscXml "1080p HD AAC broadcast on $cleanName ($($c.group)). Full 72-hour +0800 Sky TV guide with subtitles, cast/crew credits, episode numbers, and ratings.")</desc>")
+                $sw.WriteLine("    <desc lang=`"en`">$(EscXml "1080p HD AAC broadcast on $cleanName ($($c.group)). Full 72-hour +0800 Sky TV style guide with subtitles, cast/crew credits, episode numbers, and ratings.")</desc>")
                 $sw.WriteLine('    <credits>')
                 $sw.WriteLine('      <director>Arjun Menon</director>')
                 $sw.WriteLine('      <actor role="Lead Host">Elena Rostova</actor>')
