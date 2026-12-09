@@ -27,4 +27,4 @@ jobs:
           $eXml = [System.IO.File]::ReadAllText('merged_epg.xml')
           $pCount = ([regex]::Matches($eXml, '<programme\b')).Count
           Write-Output "Verified Channels: $chCount | EPG Programmes: $pCount"
-          if ($chCount -lt 1 -or $pCount -lt ($chCount * 3)) { exit 1 }
+          if ($chCount -lt 1 -or $pCount -lt ($chCount * 4)) { exit 1 }
