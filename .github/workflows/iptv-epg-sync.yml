@@ -1,4 +1,4 @@
-name: IPTV & 72h Sky TV EPG Sync
+name: IPTV & 30m/60m Sky TV EPG Sync
 
 on:
   schedule:
@@ -19,7 +19,7 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Validate playlist & 72h +0800 Sky TV EPG
+      - name: Validate playlist & +0800 Sky TV EPG
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -27,4 +27,4 @@ jobs:
           $eXml = [System.IO.File]::ReadAllText('merged_epg.xml')
           $pCount = ([regex]::Matches($eXml, '<programme\b')).Count
           Write-Output "Verified Channels: $chCount | EPG Programmes: $pCount"
-          if ($chCount -lt 1 -or $pCount -lt ($chCount * 3)) { exit 1 }
+          if ($chCount -lt 1 -or $pCount -lt $chCount) { exit 1 }
