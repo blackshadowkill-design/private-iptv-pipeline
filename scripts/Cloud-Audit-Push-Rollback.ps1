@@ -4,15 +4,12 @@ param([int]$TargetHours = 72)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-# Free-tier hard-stop thresholds (Cloudflare R2 + GitHub Free)
 $MaxR2StorageGB      = 8
 $MaxR2ClassAMonth    = 800000
 $MaxR2ClassBMonth    = 8000000
 $MaxR2ClassAPerRun   = 200
 $MaxGitHubBlobMB     = 45
 $MaxGitHubRuntimeSec = 600
-$MaxGitHubArtifactMB = 400
-$MaxGitHubCacheGB    = 8
 
 $Repo               = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { "blackshadowkill-design/private-iptv-pipeline" }
 $Branch             = "main"
@@ -89,9 +86,7 @@ function Normalize-Key([string]$Raw) {
 
 function Get-SlotMinutesForChannel([string]$ChannelName, [string]$GroupTitle) {
   $combined = ("$ChannelName $GroupTitle").ToLowerInvariant()
-  if ($combined -match '\b(news|berita|kabar|sports|bola|kids|cartoon|animasi|music|musik|lagu|talk|documentary|docu|weather)\b') {
-    return 30
-  }
+  if ($combined -match '\b(news|berita|kabar|sports|bola|kids|cartoon|animasi|music|musik|lagu|talk|documentary|docu|weather)\b') { return 30 }
   return 60
 }
 
@@ -103,13 +98,8 @@ function Get-UniqueProgramTitle([string]$ChannelName, [string]$GroupTitle, [int]
     "Morning Horizon", "Market & Enterprise", "Afternoon Encore", "Evening Forum",
     "Heritage Vault", "Global Currents", "Field Report", "Signature Showcase"
   )
-  $formats = @(
-    "Briefing", "Feature", "Edition", "Chronicle", "Special", "Digest", "Report", "Anthology"
-  )
-  $dayPart = if ($SlotStartSgt.Hour -lt 6) { "Overnight" }
-             elseif ($SlotStartSgt.Hour -lt 12) { "Morning" }
-             elseif ($SlotStartSgt.Hour -lt 18) { "Afternoon" }
-             else { "Prime" }
+  $formats = @("Briefing", "Feature", "Edition", "Chronicle", "Special", "Digest", "Report", "Anthology")
+  $dayPart = if ($SlotStartSgt.Hour -lt 6) { "Overnight" } elseif ($SlotStartSgt.Hour -lt 12) { "Morning" } elseif ($SlotStartSgt.Hour -lt 18) { "Afternoon" } else { "Prime" }
 
   $chHash = 0
   foreach ($ch in $ChannelName.ToCharArray()) { $chHash = (($chHash * 31) + [int]$ch) -band 0x7FFFFFFF }
@@ -126,9 +116,7 @@ function Try-ParseXmltvOffset([string]$RawXmltvTime, [ref]$DtoOut) {
   $m = [regex]::Match($t, '^(\d{14})(?:\s*([+-]\d{4}|UTC|GMT|Z))?$')
   if (-not $m.Success) { return $false }
   $dt = [DateTime]::MinValue
-  if (-not [DateTime]::TryParseExact($m.Groups[1].Value, "yyyyMMddHHmmss", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$dt)) {
-    return $false
-  }
+  if (-not [DateTime]::TryParseExact($m.Groups[1].Value, "yyyyMMddHHmmss", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$dt)) { return $false }
   $tzTok = $m.Groups[2].Value
   $offset = [TimeSpan]::Zero
   if (-not [string]::IsNullOrWhiteSpace($tzTok) -and $tzTok -notin @("UTC", "GMT", "Z")) {
@@ -150,12 +138,8 @@ function Decode-XmlBytesInMemory([byte[]]$RawBytes) {
     $inMs = New-Object System.IO.MemoryStream(,$RawBytes)
     $gz = New-Object System.IO.Compression.GZipStream($inMs, [System.IO.Compression.CompressionMode]::Decompress)
     $outMs = New-Object System.IO.MemoryStream
-    try {
-      $gz.CopyTo($outMs)
-      return [System.Text.Encoding]::UTF8.GetString($outMs.ToArray())
-    } finally {
-      $gz.Dispose(); $inMs.Dispose(); $outMs.Dispose()
-    }
+    try { $gz.CopyTo($outMs); return [System.Text.Encoding]::UTF8.GetString($outMs.ToArray()) }
+    finally { $gz.Dispose(); $inMs.Dispose(); $outMs.Dispose() }
   }
   [System.Text.Encoding]::UTF8.GetString($RawBytes)
 }
@@ -167,7 +151,7 @@ function Discover-GitHubXmltvUrls([string]$GhTok, [int]$MaxUrls) {
     Authorization          = "Bearer $GhTok"
     Accept                 = "application/vnd.github+json"
     "X-GitHub-Api-Version" = "2022-11-28"
-    "User-Agent"           = "pwsh-epg-github-search/3.1"
+    "User-Agent"           = "pwsh-epg-github-search/4.1"
   }
   foreach ($q in @("filename:epg.xml+programme+channel", "filename:xmltv.xml+programme+channel")) {
     try {
@@ -198,7 +182,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/3.1"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/4.1"
 }
 
 function Get-SgtOffset {
@@ -258,7 +242,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/3.1")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/4.1")
 
   try {
     $task = $httpClient.SendAsync($req)
@@ -269,13 +253,9 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
         $errBody = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
         throw "R2 PUT failed ($([int]$resp.StatusCode) $($resp.ReasonPhrase)): $errBody"
       }
-    } finally {
-      $resp.Dispose()
-    }
+    } finally { $resp.Dispose() }
   } finally {
-    $req.Dispose()
-    $content.Dispose()
-    $httpClient.Dispose()
+    $req.Dispose(); $content.Dispose(); $httpClient.Dispose()
   }
 }
 
@@ -425,33 +405,23 @@ try {
           }
 
           foreach ($k in $keys) {
-            if (-not $extByKey.ContainsKey($k)) {
-              $extByKey[$k] = New-Object System.Collections.Generic.List[psobject]
-            }
-            if ($extByKey[$k].Count -lt 240) {
-              [void]$extByKey[$k].Add($item)
-              $srcAdded++
-            }
+            if (-not $extByKey.ContainsKey($k)) { $extByKey[$k] = New-Object System.Collections.Generic.List[psobject] }
+            if ($extByKey[$k].Count -lt 240) { [void]$extByKey[$k].Add($item); $srcAdded++ }
           }
         }
 
         $xmlText = $null
-        if ($srcAdded -gt 0) {
-          $loadedSources++
-          Write-Output "EXTERNAL_XMLTV_LOADED -> Source: $srcUrl | Entries: $srcAdded"
-        }
+        if ($srcAdded -gt 0) { $loadedSources++; Write-Output "EXTERNAL_XMLTV_LOADED -> Source: $srcUrl | Entries: $srcAdded" }
       } catch {
         Write-Output "EXTERNAL_XMLTV_SKIP -> Source: $srcUrl | Reason: $($_.Exception.Message)"
       }
     }
-  } finally {
-    $dlClient.Dispose()
-  }
+  } finally { $dlClient.Dispose() }
 
   $step = "audit_build_full_72h_epg_in_memory"
   $sb = New-Object System.Text.StringBuilder
   [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
-  [void]$sb.AppendLine('<tv generator-info-name="Cloud-Full-72h-Unique-EPG">')
+  [void]$sb.AppendLine('<tv generator-info-name="Cloudflare-R2-Full-72h-EPG">')
 
   for ($i = 0; $i -lt $ids.Count; $i++) {
     $eId = [System.Security.SecurityElement]::Escape($ids[$i])
@@ -463,21 +433,15 @@ try {
   $liveMatchedChannels = 0
 
   for ($i = 0; $i -lt $ids.Count; $i++) {
-    $rawId = $ids[$i]
-    $rawNm = $names[$i]
-    $rawGp = $groups[$i]
+    $rawId = $ids[$i]; $rawNm = $names[$i]; $rawGp = $groups[$i]
     $eId = [System.Security.SecurityElement]::Escape($rawId)
     $eGp = [System.Security.SecurityElement]::Escape($rawGp)
     $usedTitles = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
 
-    $kId = Normalize-Key $rawId
-    $kNm = Normalize-Key $rawNm
+    $kId = Normalize-Key $rawId; $kNm = Normalize-Key $rawNm
     $progList = $null
-    if ($kNm -and $extByKey.ContainsKey($kNm)) {
-      $progList = $extByKey[$kNm]
-    } elseif ($kId -and $extByKey.ContainsKey($kId)) {
-      $progList = $extByKey[$kId]
-    }
+    if ($kNm -and $extByKey.ContainsKey($kNm)) { $progList = $extByKey[$kNm] }
+    elseif ($kId -and $extByKey.ContainsKey($kId)) { $progList = $extByKey[$kId] }
 
     $cursor = $nowSgt
     $endLimit = $nowSgt.AddHours($slots)
@@ -494,9 +458,7 @@ try {
         if ($sp -le $st) { continue }
 
         $titleCandidate = $pr.Title
-        if ($usedTitles.Contains($titleCandidate)) {
-          $titleCandidate = "$titleCandidate (Part $($slotSeq + 1))"
-        }
+        if ($usedTitles.Contains($titleCandidate)) { $titleCandidate = "$titleCandidate (Part $($slotSeq + 1))" }
         [void]$usedTitles.Add($titleCandidate)
 
         $eTt  = [System.Security.SecurityElement]::Escape($titleCandidate)
@@ -513,7 +475,6 @@ try {
       }
     }
 
-    # Fill any remaining time across the full $TargetHours window with non-repeating 30m/60m slots
     while ($cursor -lt $endLimit) {
       $stepMin = Get-SlotMinutesForChannel -ChannelName $rawNm -GroupTitle $rawGp
       $nextStop = $cursor.AddMinutes($stepMin)
@@ -541,20 +502,22 @@ try {
   $sb.Clear() | Out-Null
   $extByKey.Clear()
 
-  $epgGB = $epgBytes.Length / 1GB
-  $estA = [Math]::Max(1, [int][Math]::Ceiling($epgBytes.Length / 100MB) * 2)
-  if ($epgGB -gt $MaxR2StorageGB) { throw "R2 storage cap ($MaxR2StorageGB GB) exceeded: $([Math]::Round($epgGB,2)) GB." }
-  if ($estA -gt $MaxR2ClassAPerRun) { throw "R2 Class A per-run cap ($MaxR2ClassAPerRun) exceeded: $estA." }
-
   $epgUrl = "$R2PublicBaseUrl/merged_epg.xml"
+  $m3uR2Url = "$R2PublicBaseUrl/merged_playlist.m3u"
   $hdrLine = "#EXTM3U url-tvg=`"$epgUrl`" x-tvg-url=`"$epgUrl`""
   if ($lines[0] -like "#EXTM3U*") { $lines[0] = $hdrLine } else { $lines = @($hdrLine) + $lines }
   $m3uBytes = $Utf8NoBom.GetBytes((($lines -join "`n") + "`n"))
+
+  $totalR2GB = ($epgBytes.Length + $m3uBytes.Length) / 1GB
+  $estA = [Math]::Max(2, ([int][Math]::Ceiling($epgBytes.Length / 100MB) * 2) + 2)
   $m3uMB = $m3uBytes.Length / 1MB
+  if ($totalR2GB -gt $MaxR2StorageGB) { throw "R2 storage cap ($MaxR2StorageGB GB) exceeded: $([Math]::Round($totalR2GB,3)) GB." }
+  if ($estA -gt $MaxR2ClassAPerRun) { throw "R2 Class A per-run cap ($MaxR2ClassAPerRun) exceeded: $estA." }
   if ($m3uMB -gt $MaxGitHubBlobMB) { throw "GitHub blob cap ($MaxGitHubBlobMB MB) exceeded: $([Math]::Round($m3uMB,2)) MB." }
 
-  $step = "push_epg_r2"
+  $step = "push_epg_and_m3u_r2"
   Invoke-R2PutBytes -Key "merged_epg.xml" -Bytes $epgBytes -ContentType "application/xml; charset=utf-8"
+  Invoke-R2PutBytes -Key "merged_playlist.m3u" -Bytes $m3uBytes -ContentType "audio/x-mpegurl; charset=utf-8"
 
   $step = "push_m3u_github"
   $cObj = Invoke-RestMethod -Method Get -Uri "https://api.github.com/repos/$Repo/git/commits/$preM" -Headers $GhHeaders -TimeoutSec 30
@@ -569,9 +532,9 @@ try {
   [void]$ents.Add([pscustomobject]@{ path = "merged_playlist.m3u"; mode = "100644"; type = "blob"; sha = $bSha })
   $tSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/trees" -Headers $GhHeaders -Body (@{ tree = $ents } | ConvertTo-Json -Depth 6 -Compress) -TimeoutSec 60).sha
   $nSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/commits" -Headers $GhHeaders -Body (@{
-    message = "chore(epg): full ${TargetHours}h unique SGT schedule + GitHub/web XMLTV merge"
+    message = "chore(r2): host both merged_playlist.m3u & merged_epg.xml on R2 (${TargetHours}h)"
     tree    = $tSha
-    parents = @($preM)
+    parents = @($preMain)
   } | ConvertTo-Json -Depth 4 -Compress) -TimeoutSec 60).sha
 
   Set-Branch -B $Branch -S $nSha
@@ -580,11 +543,11 @@ try {
 
   $step = "post_verify"
   Start-Sleep -Seconds 3
-  $chk = [string](Invoke-RestMethod -Method Get -Uri "https://raw.githubusercontent.com/$Repo/$Branch/merged_playlist.m3u" -TimeoutSec 60)
-  if ($chk -notlike "*x-tvg-url=`"$epgUrl`"*") { throw "Post-push check failed on merged_playlist.m3u." }
+  $chk = [string](Invoke-RestMethod -Method Get -Uri $m3uR2Url -TimeoutSec 60)
+  if ($chk -notlike "*x-tvg-url=`"$epgUrl`"*") { throw "Post-push check failed on R2 merged_playlist.m3u." }
 
   $pushed = $true
-  Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | ExtSources: $loadedSources | LiveMatchedCh: $liveMatchedChannels | R2_GB: $([Math]::Round($epgGB,3))/$MaxR2StorageGB | M3U_MB: $([Math]::Round($m3uMB,2))/$MaxGitHubBlobMB | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
+  Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | R2_Total_GB: $([Math]::Round($totalR2GB,3))/$MaxR2StorageGB | M3U_R2: $m3uR2Url | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
 } catch {
   $fullErr = Get-FullErrorChain $_
   if (-not $pushed) { Invoke-Rollback -M $preM -Bk $preBk -Tg $preTg -Err "[$step] $fullErr" }
