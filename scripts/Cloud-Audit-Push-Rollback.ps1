@@ -80,7 +80,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.5"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.6"
 }
 
 function Get-SgtNow {
@@ -109,6 +109,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   if ([string]::IsNullOrWhiteSpace($uri.Host) -or ($uri.Host -notlike "*.r2.cloudflarestorage.com")) {
     throw "Unexpected R2 endpoint host '$($uri.Host)'."
   }
+  Write-Output "R2_TARGET_AUDIT -> Host: $($uri.Host) | Bucket: $R2Bucket | Key: $Key | Bytes: $($Bytes.Length)"
   $now = [DateTime]::UtcNow
   $amzDate = $now.ToString("yyyyMMddTHHmmssZ")
   $dateStamp = $now.ToString("yyyyMMdd")
@@ -142,7 +143,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/1.5")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/1.6")
 
   try {
     $task = $httpClient.SendAsync($req)
@@ -272,7 +273,7 @@ try {
   [void]$ents.Add([pscustomobject]@{ path = "merged_playlist.m3u"; mode = "100644"; type = "blob"; sha = $bSha })
   $tSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/trees" -Headers $GhHeaders -Body (@{ tree = $ents } | ConvertTo-Json -Depth 6 -Compress) -TimeoutSec 60).sha
   $nSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/commits" -Headers $GhHeaders -Body (@{
-    message = "chore(epg): cloud audit-push (${TargetHours}h -> R2)"
+    message = "chore(epg): add R2_TARGET_AUDIT log & keep S3 PUT in memory"
     tree    = $tSha
     parents = @($preM)
   } | ConvertTo-Json -Depth 4 -Compress) -TimeoutSec 60).sha
