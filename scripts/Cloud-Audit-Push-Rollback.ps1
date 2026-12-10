@@ -151,7 +151,7 @@ function Discover-GitHubXmltvUrls([string]$GhTok, [int]$MaxUrls) {
     Authorization          = "Bearer $GhTok"
     Accept                 = "application/vnd.github+json"
     "X-GitHub-Api-Version" = "2022-11-28"
-    "User-Agent"           = "pwsh-epg-github-search/4.1"
+    "User-Agent"           = "pwsh-epg-github-search/4.3"
   }
   foreach ($q in @("filename:epg.xml+programme+channel", "filename:xmltv.xml+programme+channel")) {
     try {
@@ -182,7 +182,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/4.1"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/4.3"
 }
 
 function Get-SgtOffset {
@@ -242,7 +242,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/4.1")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/4.3")
 
   try {
     $task = $httpClient.SendAsync($req)
@@ -349,7 +349,7 @@ try {
           $cid = $cm.Groups[1].Value.Trim()
           $dnM = [regex]::Match($cm.Groups[2].Value, '<display-name[^>]*>([^<]+)</display-name>')
           if ($dnM.Success -and -not [string]::IsNullOrWhiteSpace($cid)) {
-            $chNameById[$cid] = [System.Net.Security.WebUtility]::HtmlDecode($dnM.Groups[1].Value.Trim())
+            $chNameById[$cid] = [System.Net.WebUtility]::HtmlDecode($dnM.Groups[1].Value.Trim())
           }
         }
 
@@ -379,7 +379,7 @@ try {
 
           $ttlM = [regex]::Match($body, '<title[^>]*>([^<]+)</title>')
           if (-not $ttlM.Success) { continue }
-          $ttl = [System.Net.Security.WebUtility]::HtmlDecode($ttlM.Groups[1].Value.Trim())
+          $ttl = [System.Net.WebUtility]::HtmlDecode($ttlM.Groups[1].Value.Trim())
           if ([string]::IsNullOrWhiteSpace($ttl)) { continue }
 
           $subM = [regex]::Match($body, '<sub-title[^>]*>([^<]+)</sub-title>')
@@ -390,9 +390,9 @@ try {
             StartSgt = $stSgt
             StopSgt  = $spSgt
             Title    = $ttl
-            SubTitle = if ($subM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($subM.Groups[1].Value.Trim()) } else { "" }
-            Desc     = if ($dscM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($dscM.Groups[1].Value.Trim()) } else { "Broadcast programming in Singapore Time (+0800)." }
-            Category = if ($catM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($catM.Groups[1].Value.Trim()) } else { "Television" }
+            SubTitle = if ($subM.Success) { [System.Net.WebUtility]::HtmlDecode($subM.Groups[1].Value.Trim()) } else { "" }
+            Desc     = if ($dscM.Success) { [System.Net.WebUtility]::HtmlDecode($dscM.Groups[1].Value.Trim()) } else { "Broadcast programming in Singapore Time (+0800)." }
+            Category = if ($catM.Success) { [System.Net.WebUtility]::HtmlDecode($catM.Groups[1].Value.Trim()) } else { "Television" }
           }
 
           $rawChId = $chM.Groups[1].Value.Trim()
@@ -534,7 +534,7 @@ try {
   $nSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/commits" -Headers $GhHeaders -Body (@{
     message = "chore(r2): host both merged_playlist.m3u & merged_epg.xml on R2 (${TargetHours}h)"
     tree    = $tSha
-    parents = @($preMain)
+    parents = @($preM)
   } | ConvertTo-Json -Depth 4 -Compress) -TimeoutSec 60).sha
 
   Set-Branch -B $Branch -S $nSha
@@ -544,7 +544,7 @@ try {
   $step = "post_verify"
   Start-Sleep -Seconds 3
   $chk = [string](Invoke-RestMethod -Method Get -Uri $m3uR2Url -TimeoutSec 60)
-  if ($chk -notlike "*x-tvg-url=`"$epgUrl`"*") { throw "Post-push check failed on R2 merged_playlist.m3u." }
+  if (-not $chk.Contains("x-tvg-url=`"$epgUrl`"")) { throw "Post-push check failed on R2 merged_playlist.m3u." }
 
   $pushed = $true
   Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | R2_Total_GB: $([Math]::Round($totalR2GB,3))/$MaxR2StorageGB | M3U_R2: $m3uR2Url | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
