@@ -33,6 +33,21 @@ function Normalize-HttpsBaseUrl([string]$RawUrl) {
   $c.TrimEnd('/')
 }
 
+function Get-FullErrorChain([System.Management.Automation.ErrorRecord]$ErrRec) {
+  $msgs = New-Object System.Collections.Generic.List[string]
+  if ($ErrRec -and $ErrRec.Exception) {
+    [void]$msgs.Add($ErrRec.Exception.Message)
+    $inner = $ErrRec.Exception.InnerException
+    $depth = 0
+    while ($null -ne $inner -and $depth -lt 6) {
+      [void]$msgs.Add($inner.Message)
+      $inner = $inner.InnerException
+      $depth++
+    }
+  }
+  ($msgs -join " -> ")
+}
+
 $R2Endpoint      = Normalize-HttpsBaseUrl $env:R2_ENDPOINT
 $R2Bucket        = Clean-SecretText $env:R2_BUCKET
 $R2AccessKey     = Clean-SecretText $env:R2_ACCESS_KEY_ID
@@ -46,7 +61,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.2"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.3"
 }
 
 function Get-SgtNow {
@@ -72,6 +87,9 @@ function Get-HmacSha256([byte[]]$KeyBytes, [string]$Data) {
 function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   Start-Sleep -Seconds 2
   $uri = [Uri]("$R2Endpoint/$R2Bucket/$Key")
+  if ([string]::IsNullOrWhiteSpace($uri.Host) -or ($uri.Host -notlike "*.r2.cloudflarestorage.com")) {
+    throw "Unexpected R2 endpoint host '$($uri.Host)'."
+  }
   $now = [DateTime]::UtcNow
   $amzDate = $now.ToString("yyyyMMddTHHmmssZ")
   $dateStamp = $now.ToString("yyyyMMdd")
@@ -91,7 +109,11 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   $sig   = ((Get-HmacSha256 -KeyBytes $kSign -Data $strToSign) | ForEach-Object { $_.ToString("x2") }) -join ""
   $authHeader = "AWS4-HMAC-SHA256 Credential=$R2AccessKey/$scope, SignedHeaders=$signedHeaders, Signature=$sig"
 
-  $httpClient = New-Object System.Net.Http.HttpClient
+  $handler = New-Object System.Net.Http.SocketsHttpHandler
+  $handler.SslOptions.EnabledSslProtocols = [System.Security.Authentication.SslProtocols]::Tls12 -bor [System.Security.Authentication.SslProtocols]::Tls13
+  $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::None
+
+  $httpClient = New-Object System.Net.Http.HttpClient($handler, $true)
   $httpClient.Timeout = [TimeSpan]::FromSeconds(240)
   $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Put, $uri)
   $content = New-Object System.Net.Http.ByteArrayContent(,$Bytes)
@@ -100,7 +122,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-httpclient/1.2")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-socketshandler/1.3")
 
   try {
     $resp = $httpClient.SendAsync($req).GetAwaiter().GetResult()
@@ -245,7 +267,8 @@ try {
   $pushed = $true
   Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | R2_GB: $([Math]::Round($epgGB,3))/$MaxR2StorageGB | M3U_MB: $([Math]::Round($m3uMB,2))/$MaxGitHubBlobMB | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
 } catch {
-  if (-not $pushed) { Invoke-Rollback -M $preM -Bk $preBk -Tg $preTg -Err "[$step] $($_.Exception.Message)" }
+  $fullErr = Get-FullErrorChain $_
+  if (-not $pushed) { Invoke-Rollback -M $preM -Bk $preBk -Tg $preTg -Err "[$step] $fullErr" }
   throw
 } finally {
   $epgBytes = $null; $m3uBytes = $null; $GhHeaders = $null
