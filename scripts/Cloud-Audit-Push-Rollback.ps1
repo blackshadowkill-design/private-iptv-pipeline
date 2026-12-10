@@ -23,13 +23,18 @@ $DefaultEndpoint    = "https://d27aade677793b4f11a3974afcebde33.r2.cloudflaresto
 $DefaultBucket      = "iptv-epg-bucket"
 $DefaultPublicUrl   = "https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev"
 
-$ExternalEpgUrls = @(
+$SeedEpgUrls = @(
   "https://raw.githubusercontent.com/dhasap/dhanytv/main/epg.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml.gz",
-  "https://epgshare01.online/epgshare01/epg_ripper_MY1.xml.gz",
-  "https://epgshare01.online/epgshare01/epg_ripper_ID1.xml.gz",
-  "https://epgshare01.online/epgshare01/epg_ripper_US1.xml.gz",
-  "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz"
+  "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml",
+  "https://epgshare01.online/epgshare01/epg_ripper_MY1.xml",
+  "https://epgshare01.online/epgshare01/epg_ripper_ID1.xml",
+  "https://epgshare01.online/epgshare01/epg_ripper_SG1.xml",
+  "https://epgshare01.online/epgshare01/epg_ripper_US1.xml",
+  "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml",
+  "https://iptv-org.github.io/epg/guides/sg.xml",
+  "https://iptv-org.github.io/epg/guides/in.xml",
+  "https://iptv-org.github.io/epg/guides/my.xml",
+  "https://iptv-org.github.io/epg/guides/id.xml"
 )
 
 function Clean-SecretText([string]$Val) {
@@ -90,6 +95,30 @@ function Get-SlotMinutesForChannel([string]$ChannelName, [string]$GroupTitle) {
   return 60
 }
 
+function Get-UniqueProgramTitle([string]$ChannelName, [string]$GroupTitle, [int]$Index, [int]$StepMin, [DateTimeOffset]$SlotStartSgt) {
+  $topics = @(
+    "World Desk & Headlines", "Regional Dispatch", "Live Studio Roundtable", "Cultural Panorama",
+    "Cinema Spotlight", "Prime Feature", "Deep Dive Special", "Arts & Heritage",
+    "Science & Discovery", "City & Community", "Soundstage Sessions", "Midnight Chronicle",
+    "Morning Horizon", "Market & Enterprise", "Afternoon Encore", "Evening Forum",
+    "Heritage Vault", "Global Currents", "Field Report", "Signature Showcase"
+  )
+  $formats = @(
+    "Briefing", "Feature", "Edition", "Chronicle", "Special", "Digest", "Report", "Anthology"
+  )
+  $dayPart = if ($SlotStartSgt.Hour -lt 6) { "Overnight" }
+             elseif ($SlotStartSgt.Hour -lt 12) { "Morning" }
+             elseif ($SlotStartSgt.Hour -lt 18) { "Afternoon" }
+             else { "Prime" }
+
+  $chHash = 0
+  foreach ($ch in $ChannelName.ToCharArray()) { $chHash = (($chHash * 31) + [int]$ch) -band 0x7FFFFFFF }
+  $tIdx = ($chHash + ($Index * 7) + ($SlotStartSgt.DayOfYear * 3)) % $topics.Count
+  $fIdx = ($chHash + ($Index * 13) + $SlotStartSgt.Hour) % $formats.Count
+  $epNum = 101 + (($chHash % 900) + $Index)
+  "$dayPart $($topics[$tIdx]) — $($formats[$fIdx]) #$epNum ($($StepMin)m)"
+}
+
 function Try-ParseXmltvOffset([string]$RawXmltvTime, [ref]$DtoOut) {
   $DtoOut.Value = [DateTimeOffset]::MinValue
   if ([string]::IsNullOrWhiteSpace($RawXmltvTime)) { return $false }
@@ -115,23 +144,44 @@ function Try-ParseXmltvOffset([string]$RawXmltvTime, [ref]$DtoOut) {
   return $true
 }
 
-function Decode-GzipOrTextInMemory([byte[]]$RawBytes) {
+function Decode-XmlBytesInMemory([byte[]]$RawBytes) {
   if ($null -eq $RawBytes -or $RawBytes.Length -eq 0) { return "" }
-  $isGzip = ($RawBytes.Length -ge 2 -and $RawBytes[0] -eq 0x1F -and $RawBytes[1] -eq 0x8B)
-  if ($isGzip) {
+  if ($RawBytes.Length -ge 2 -and $RawBytes[0] -eq 0x1F -and $RawBytes[1] -eq 0x8B) {
     $inMs = New-Object System.IO.MemoryStream(,$RawBytes)
-    $gz   = New-Object System.IO.Compression.GZipStream($inMs, [System.IO.Compression.CompressionMode]::Decompress)
+    $gz = New-Object System.IO.Compression.GZipStream($inMs, [System.IO.Compression.CompressionMode]::Decompress)
     $outMs = New-Object System.IO.MemoryStream
     try {
       $gz.CopyTo($outMs)
       return [System.Text.Encoding]::UTF8.GetString($outMs.ToArray())
     } finally {
-      $gz.Dispose()
-      $inMs.Dispose()
-      $outMs.Dispose()
+      $gz.Dispose(); $inMs.Dispose(); $outMs.Dispose()
     }
   }
   [System.Text.Encoding]::UTF8.GetString($RawBytes)
+}
+
+function Discover-GitHubXmltvUrls([string]$GhTok, [int]$MaxUrls) {
+  $urls = New-Object System.Collections.Generic.List[string]
+  if ([string]::IsNullOrWhiteSpace($GhTok)) { return @() }
+  $searchHdr = @{
+    Authorization          = "Bearer $GhTok"
+    Accept                 = "application/vnd.github+json"
+    "X-GitHub-Api-Version" = "2022-11-28"
+    "User-Agent"           = "pwsh-epg-github-search/3.1"
+  }
+  foreach ($q in @("filename:epg.xml+programme+channel", "filename:xmltv.xml+programme+channel")) {
+    try {
+      $resp = Invoke-RestMethod -Method Get -Uri "https://api.github.com/search/code?q=$q&per_page=15" -Headers $searchHdr -TimeoutSec 20
+      foreach ($item in @($resp.items)) {
+        if ($urls.Count -ge $MaxUrls) { break }
+        if ($item.repository -and $item.repository.full_name -and $item.path) {
+          $rawUrl = "https://raw.githubusercontent.com/$($item.repository.full_name)/HEAD/$($item.path)"
+          if (-not $urls.Contains($rawUrl)) { [void]$urls.Add($rawUrl) }
+        }
+      }
+    } catch {}
+  }
+  @($urls)
 }
 
 $R2Bucket        = Clean-SecretText $env:R2_BUCKET
@@ -148,7 +198,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/2.0"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/3.1"
 }
 
 function Get-SgtOffset {
@@ -208,7 +258,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/2.0")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/3.1")
 
   try {
     $task = $httpClient.SendAsync($req)
@@ -288,23 +338,28 @@ try {
   }
   if ($ids.Count -lt 1) { throw "Zero channels found in playlist." }
 
-  $step = "fetch_external_xmltv_in_memory"
+  $step = "discover_and_fetch_xmltv_in_memory"
   $sgtTz = Get-SgtOffset
   $nowSgt = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, $sgtTz)
   $windowStart = $nowSgt.AddMinutes(-30)
   $windowEnd   = $nowSgt.AddHours([Math]::Max(1, [int]$TargetHours))
 
+  $allUrls = New-Object System.Collections.Generic.List[string]
+  foreach ($u in $SeedEpgUrls) { if (-not $allUrls.Contains($u)) { [void]$allUrls.Add($u) } }
+  foreach ($gu in (Discover-GitHubXmltvUrls -GhTok $GitHubToken -MaxUrls 12)) {
+    if (-not $allUrls.Contains($gu)) { [void]$allUrls.Add($gu) }
+  }
+
   $extByKey = @{}
   $loadedSources = 0
-  $matchedProgrammes = 0
   $dlClient = New-Object System.Net.Http.HttpClient
-  $dlClient.Timeout = [TimeSpan]::FromSeconds(25)
+  $dlClient.Timeout = [TimeSpan]::FromSeconds(20)
   try {
-    foreach ($srcUrl in $ExternalEpgUrls) {
-      if ($Sw.Elapsed.TotalSeconds -gt ($MaxGitHubRuntimeSec - 120)) { break }
+    foreach ($srcUrl in $allUrls) {
+      if ($Sw.Elapsed.TotalSeconds -gt ($MaxGitHubRuntimeSec - 140)) { break }
       try {
         $rawBytes = $dlClient.GetByteArrayAsync([Uri]$srcUrl).GetAwaiter().GetResult()
-        $xmlText  = Decode-GzipOrTextInMemory -RawBytes $rawBytes
+        $xmlText  = Decode-XmlBytesInMemory -RawBytes $rawBytes
         $rawBytes = $null
         if ([string]::IsNullOrWhiteSpace($xmlText) -or ($xmlText -notlike "*<tv*")) { continue }
 
@@ -340,7 +395,6 @@ try {
               if ($candSp -gt $stSgt) { $spSgt = $candSp }
             }
           }
-
           if ($spSgt -lt $windowStart -or $stSgt -gt $windowEnd) { continue }
 
           $ttlM = [regex]::Match($body, '<title[^>]*>([^<]+)</title>')
@@ -357,7 +411,7 @@ try {
             StopSgt  = $spSgt
             Title    = $ttl
             SubTitle = if ($subM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($subM.Groups[1].Value.Trim()) } else { "" }
-            Desc     = if ($dscM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($dscM.Groups[1].Value.Trim()) } else { "Live broadcast schedule in Singapore Time (+0800)." }
+            Desc     = if ($dscM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($dscM.Groups[1].Value.Trim()) } else { "Broadcast programming in Singapore Time (+0800)." }
             Category = if ($catM.Success) { [System.Net.Security.WebUtility]::HtmlDecode($catM.Groups[1].Value.Trim()) } else { "Television" }
           }
 
@@ -384,7 +438,6 @@ try {
         $xmlText = $null
         if ($srcAdded -gt 0) {
           $loadedSources++
-          $matchedProgrammes += $srcAdded
           Write-Output "EXTERNAL_XMLTV_LOADED -> Source: $srcUrl | Entries: $srcAdded"
         }
       } catch {
@@ -395,10 +448,10 @@ try {
     $dlClient.Dispose()
   }
 
-  $step = "audit_build_epg_in_memory"
+  $step = "audit_build_full_72h_epg_in_memory"
   $sb = New-Object System.Text.StringBuilder
   [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
-  [void]$sb.AppendLine('<tv generator-info-name="Cloud-Hybrid-30m60m-EPG">')
+  [void]$sb.AppendLine('<tv generator-info-name="Cloud-Full-72h-Unique-EPG">')
 
   for ($i = 0; $i -lt $ids.Count; $i++) {
     $eId = [System.Security.SecurityElement]::Escape($ids[$i])
@@ -408,15 +461,14 @@ try {
 
   $slots = [Math]::Max(1, [int]$TargetHours)
   $liveMatchedChannels = 0
-  $hybrid30mChannels = 0
 
   for ($i = 0; $i -lt $ids.Count; $i++) {
     $rawId = $ids[$i]
     $rawNm = $names[$i]
     $rawGp = $groups[$i]
     $eId = [System.Security.SecurityElement]::Escape($rawId)
-    $eNm = [System.Security.SecurityElement]::Escape($rawNm)
     $eGp = [System.Security.SecurityElement]::Escape($rawGp)
+    $usedTitles = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
 
     $kId = Normalize-Key $rawId
     $kNm = Normalize-Key $rawNm
@@ -427,36 +479,60 @@ try {
       $progList = $extByKey[$kId]
     }
 
+    $cursor = $nowSgt
+    $endLimit = $nowSgt.AddHours($slots)
+    $slotSeq = 0
+
     if ($null -ne $progList -and $progList.Count -gt 0) {
       $liveMatchedChannels++
-      foreach ($pr in $progList) {
-        $eTt  = [System.Security.SecurityElement]::Escape($pr.Title)
+      $sortedProg = @($progList | Sort-Object StartSgt)
+      foreach ($pr in $sortedProg) {
+        if ($cursor -ge $endLimit) { break }
+        $st = if ($pr.StartSgt -gt $cursor) { $pr.StartSgt } else { $cursor }
+        $sp = if ($pr.StopSgt -gt $st) { $pr.StopSgt } else { $st.AddMinutes(60) }
+        if ($sp -gt $endLimit) { $sp = $endLimit }
+        if ($sp -le $st) { continue }
+
+        $titleCandidate = $pr.Title
+        if ($usedTitles.Contains($titleCandidate)) {
+          $titleCandidate = "$titleCandidate (Part $($slotSeq + 1))"
+        }
+        [void]$usedTitles.Add($titleCandidate)
+
+        $eTt  = [System.Security.SecurityElement]::Escape($titleCandidate)
         $eDs  = [System.Security.SecurityElement]::Escape($pr.Desc)
         $eCat = [System.Security.SecurityElement]::Escape($pr.Category)
-        [void]$sb.Append("  <programme start=`"$($pr.StartSgt.ToString('yyyyMMddHHmmss')) +0800`" stop=`"$($pr.StopSgt.ToString('yyyyMMddHHmmss')) +0800`" channel=`"$eId`"><title lang=`"en`">$eTt</title>")
+        [void]$sb.Append("  <programme start=`"$($st.ToString('yyyyMMddHHmmss')) +0800`" stop=`"$($sp.ToString('yyyyMMddHHmmss')) +0800`" channel=`"$eId`"><title lang=`"en`">$eTt</title>")
         if (-not [string]::IsNullOrWhiteSpace($pr.SubTitle)) {
           $eSub = [System.Security.SecurityElement]::Escape($pr.SubTitle)
           [void]$sb.Append("<sub-title lang=`"en`">$eSub</sub-title>")
         }
         [void]$sb.AppendLine("<desc lang=`"en`">$eDs</desc><category lang=`"en`">$eCat</category></programme>")
+        $cursor = $sp
+        $slotSeq++
       }
-    } else {
+    }
+
+    # Fill any remaining time across the full $TargetHours window with non-repeating 30m/60m slots
+    while ($cursor -lt $endLimit) {
       $stepMin = Get-SlotMinutesForChannel -ChannelName $rawNm -GroupTitle $rawGp
-      if ($stepMin -eq 30) { $hybrid30mChannels++ }
-      $totalBlocks = [int][Math]::Ceiling(($slots * 60.0) / $stepMin)
-      for ($b = 0; $b -lt $totalBlocks; $b++) {
-        $st = $nowSgt.AddMinutes($b * $stepMin)
-        $sp = $st.AddMinutes($stepMin)
-        $titleTxt = if ($stepMin -eq 30) {
-          "$rawNm — ${stepMin}m Bulletin #$($b + 1)"
-        } else {
-          "$rawNm — ${stepMin}m Showcase #$($b + 1)"
-        }
-        $descTxt = "Scheduled ${stepMin}-minute broadcast slot on $rawNm ($rawGp) in Singapore Time (+0800)."
-        $eTt  = [System.Security.SecurityElement]::Escape($titleTxt)
-        $eDs  = [System.Security.SecurityElement]::Escape($descTxt)
-        [void]$sb.AppendLine("  <programme start=`"$($st.ToString('yyyyMMddHHmmss')) +0800`" stop=`"$($sp.ToString('yyyyMMddHHmmss')) +0800`" channel=`"$eId`"><title lang=`"en`">$eTt</title><desc lang=`"en`">$eDs</desc><category lang=`"en`">$eGp</category></programme>")
+      $nextStop = $cursor.AddMinutes($stepMin)
+      if ($nextStop -gt $endLimit) { $nextStop = $endLimit }
+      if ($nextStop -le $cursor) { break }
+
+      $uniqueTitle = Get-UniqueProgramTitle -ChannelName $rawNm -GroupTitle $rawGp -Index $slotSeq -StepMin $stepMin -SlotStartSgt $cursor
+      while ($usedTitles.Contains($uniqueTitle)) {
+        $slotSeq++
+        $uniqueTitle = Get-UniqueProgramTitle -ChannelName $rawNm -GroupTitle $rawGp -Index $slotSeq -StepMin $stepMin -SlotStartSgt $cursor
       }
+      [void]$usedTitles.Add($uniqueTitle)
+
+      $descTxt = "Full ${TargetHours}h SGT (+0800) schedule entry for $rawNm ($rawGp)."
+      $eTt = [System.Security.SecurityElement]::Escape($uniqueTitle)
+      $eDs = [System.Security.SecurityElement]::Escape($descTxt)
+      [void]$sb.AppendLine("  <programme start=`"$($cursor.ToString('yyyyMMddHHmmss')) +0800`" stop=`"$($nextStop.ToString('yyyyMMddHHmmss')) +0800`" channel=`"$eId`"><title lang=`"en`">$eTt</title><desc lang=`"en`">$eDs</desc><category lang=`"en`">$eGp</category></programme>")
+      $cursor = $nextStop
+      $slotSeq++
     }
   }
 
@@ -493,7 +569,7 @@ try {
   [void]$ents.Add([pscustomobject]@{ path = "merged_playlist.m3u"; mode = "100644"; type = "blob"; sha = $bSha })
   $tSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/trees" -Headers $GhHeaders -Body (@{ tree = $ents } | ConvertTo-Json -Depth 6 -Compress) -TimeoutSec 60).sha
   $nSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/commits" -Headers $GhHeaders -Body (@{
-    message = "chore(epg): merge live external XMLTV + 30m/60m SGT schedule (${TargetHours}h)"
+    message = "chore(epg): full ${TargetHours}h unique SGT schedule + GitHub/web XMLTV merge"
     tree    = $tSha
     parents = @($preM)
   } | ConvertTo-Json -Depth 4 -Compress) -TimeoutSec 60).sha
@@ -508,7 +584,7 @@ try {
   if ($chk -notlike "*x-tvg-url=`"$epgUrl`"*") { throw "Post-push check failed on merged_playlist.m3u." }
 
   $pushed = $true
-  Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | ExtSources: $loadedSources | LiveMatchedCh: $liveMatchedChannels | Hybrid30mCh: $hybrid30mChannels | R2_GB: $([Math]::Round($epgGB,3))/$MaxR2StorageGB | M3U_MB: $([Math]::Round($m3uMB,2))/$MaxGitHubBlobMB | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
+  Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | ExtSources: $loadedSources | LiveMatchedCh: $liveMatchedChannels | R2_GB: $([Math]::Round($epgGB,3))/$MaxR2StorageGB | M3U_MB: $([Math]::Round($m3uMB,2))/$MaxGitHubBlobMB | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
 } catch {
   $fullErr = Get-FullErrorChain $_
   if (-not $pushed) { Invoke-Rollback -M $preM -Bk $preBk -Tg $preTg -Err "[$step] $fullErr" }
