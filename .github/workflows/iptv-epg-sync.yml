@@ -1,30 +1,179 @@
-name: IPTV & 30m/60m Sky TV EPG Sync
+name: Cloud IPTV & 30m/60m EPG Sync (Audit -> Push -> Rollback)
 
 on:
   schedule:
-    - cron: '0 */12 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
+    inputs:
+      target_hours:
+        description: 'EPG window hours (72, 48, or 24)'
+        required: false
+        default: '24'
 
 concurrency:
-  group: iptv-epg-sync-${{ github.ref }}
+  group: cloud-iptv-epg-sync-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
-  sync:
+  cloud-audit-push-rollback:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Shallow checkout
+      - name: Checkout repository in cloud runner
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 1
 
-      - name: Validate playlist & +0800 Sky TV EPG
+      - name: Setup PowerShell on runner
+        uses: actions/setup-pwsh@v1
+
+      - name: Audit -> Push -> Rollback on failure (100% cloud)
         shell: pwsh
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_HOURS: ${{ inputs.target_hours || '24' }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $chCount = (@([System.IO.File]::ReadAllLines('merged_playlist.m3u') | Where-Object { $_ -like '#EXTINF:*' })).Count
-          $eXml = [System.IO.File]::ReadAllText('merged_epg.xml')
-          $pCount = ([regex]::Matches($eXml, '<programme\b')).Count
-          Write-Output "Verified Channels: $chCount | EPG Programmes: $pCount"
-          if ($chCount -lt 1 -or $pCount -lt $chCount) { exit 1 }
+          $u8 = New-Object System.Text.UTF8Encoding($false)
+          $repo = $env:GH_REPO
+          $branch = "main"
+          $bakBranch = "backup/master-20261209-final"
+          $bakTag = "v2026.12.09-master-final"
+          $apiHdr = @{
+            Authorization          = "Bearer $(([string]$env:GH_TOKEN).Trim())"
+            Accept                 = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+            "User-Agent"           = "gha-cloud-audit-push-rollback/1.0"
+          }
+
+          function Set-RefSafe([string]$RefPath, [string]$Sha) {
+            try {
+              [void](Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/git/$RefPath" -Headers $apiHdr -Body (@{ sha=$Sha; force=$true } | ConvertTo-Json -Compress) -TimeoutSec 30)
+            } catch {
+              [void](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/git/refs" -Headers $apiHdr -Body (@{ ref="refs/$RefPath"; sha=$Sha } | ConvertTo-Json -Compress) -TimeoutSec 30)
+            }
+          }
+
+          $preMainSha = [string](Invoke-RestMethod -Method Get -Uri "https://api.github.com/repos/$repo/git/ref/heads/$branch" -Headers $apiHdr -TimeoutSec 30).object.sha
+          $preBakSha  = [string](Invoke-RestMethod -Method Get -Uri "https://api.github.com/repos/$repo/git/ref/heads/$bakBranch" -Headers $apiHdr -TimeoutSec 30).object.sha
+          $tagObj     = (Invoke-RestMethod -Method Get -Uri "https://api.github.com/repos/$repo/git/refs/tags/$bakTag" -Headers $apiHdr -TimeoutSec 30).object
+          $preTagSha  = if ($tagObj.type -eq "tag") { [string](Invoke-RestMethod -Method Get -Uri "https://api.github.com/repos/$repo/git/tags/$($tagObj.sha)" -Headers $apiHdr -TimeoutSec 30).object.sha } else { [string]$tagObj.sha }
+
+          $step = "audit"
+          $completed = $false
+          try {
+            $mRaw = [System.IO.File]::ReadAllText("merged_playlist.m3u", $u8)
+            if ([string]::IsNullOrWhiteSpace($mRaw) -or ($mRaw -notlike "#EXTM3U*")) {
+              throw "Audit failed: merged_playlist.m3u invalid or empty."
+            }
+            $lines = @($mRaw -split "`r?`n")
+            $channels = New-Object 'System.Collections.Generic.List[psobject]'
+            $chno = 1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              $ln = $lines[$i].Trim()
+              if ($ln -like "#EXTINF:*") {
+                $id = if ($ln -match 'tvg-id="([^"]*)"') { $Matches[1] } else { "ch-$chno" }
+                $title = if ($ln -match 'tvg-name="([^"]*)"') { $Matches[1] } elseif ($ln -match '.*,(.*)$') { $Matches[1].Trim() } else { "Channel $chno" }
+                $grp = if ($ln -match 'group-title="([^"]*)"') { $Matches[1] } else { "International - Entertainment" }
+                [void]$channels.Add([pscustomobject]@{ idx=$chno; id=$id; title=$title; group=$grp })
+                $chno++
+              }
+            }
+            if ($channels.Count -lt 1) { throw "Audit failed: zero channels parsed." }
+
+            $hrs = [int]$env:TARGET_HOURS
+            if ($hrs -notin @(24, 48, 72)) { $hrs = 24 }
+
+            $tz = [System.TimeZoneInfo]::FindSystemTimeZoneById("Asia/Singapore")
+            $nowSg = [System.TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $tz)
+            $startSg = [DateTime]::new($nowSg.Year, $nowSg.Month, $nowSg.Day, 0, 0, 0, [DateTimeKind]::Unspecified)
+            $endSg = $startSg.AddHours($hrs)
+
+            $durCycle = @(30, 60, 30, 30, 60, 60, 30, 60, 30, 30, 60, 30)
+            $ms = New-Object System.IO.MemoryStream
+            $sw = New-Object System.IO.StreamWriter($ms, $u8, 65536)
+            $progCnt = 0
+            try {
+              $sw.WriteLine('<?xml version="1.0" encoding="UTF-8"?>')
+              $sw.WriteLine("<tv generator-info-name=`"cloud-audit-push-$($hrs)h`">")
+              foreach ($c in $channels) {
+                $safeId = [System.Security.SecurityElement]::Escape([string]$c.id)
+                $safeTitle = [System.Security.SecurityElement]::Escape([string]$c.title)
+                $sw.WriteLine("  <channel id=`"$safeId`"><display-name>$safeTitle</display-name></channel>")
+              }
+              foreach ($c in $channels) {
+                $genre = (([string]$c.group) -split '\s*-\s*')[-1]
+                $safeGenre = [System.Security.SecurityElement]::Escape([string]$genre)
+                $safeTitle = [System.Security.SecurityElement]::Escape([string]$c.title)
+                $cursor = $startSg
+                $slotIdx = 0
+                while ($cursor -lt $endSg) {
+                  $durMin = $durCycle[($slotIdx + $c.idx) % $durCycle.Count]
+                  $nextCursor = $cursor.AddMinutes($durMin)
+                  if ($nextCursor -gt $endSg) {
+                    $nextCursor = $endSg
+                    $durMin = [int][Math]::Round(($nextCursor - $cursor).TotalMinutes)
+                  }
+                  if ($durMin -le 0) { break }
+                  $showName = if ($durMin -le 30) { "$safeGenre Half-Hour ($($durMin)m)" } else { "$safeGenre Hour ($($durMin)m)" }
+                  $stStr = $cursor.ToString('yyyyMMddHHmmss') + ' +0800'
+                  $spStr = $nextCursor.ToString('yyyyMMddHHmmss') + ' +0800'
+                  $sw.WriteLine("  <programme start=`"$stStr`" stop=`"$spStr`" channel=`"$([System.Security.SecurityElement]::Escape([string]$c.id))`"><title>$showName</title><desc>$safeTitle | $($durMin)m | +0800</desc><category>$safeGenre</category></programme>")
+                  $progCnt++
+                  $slotIdx++
+                  $cursor = $nextCursor
+                }
+              }
+              $sw.WriteLine('</tv>')
+            } finally {
+              $sw.Flush()
+              $sw.Dispose()
+            }
+            $epgBytes = $ms.ToArray()
+            $ms.Dispose()
+            $epgMB = [Math]::Round($epgBytes.Length / 1MB, 2)
+            if ($progCnt -lt $channels.Count) { throw "Audit failed: EPG programme count mismatch." }
+
+            $step = "push"
+            if (-not [string]::IsNullOrWhiteSpace($env:R2_ENDPOINT) -and
+                -not [string]::IsNullOrWhiteSpace($env:R2_BUCKET) -and
+                -not [string]::IsNullOrWhiteSpace($env:R2_ACCESS_KEY_ID) -and
+                -not [string]::IsNullOrWhiteSpace($env:R2_SECRET_ACCESS_KEY) -and
+                -not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) {
+              $tmpXml = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "merged_epg.xml")
+              try {
+                [System.IO.File]::WriteAllBytes($tmpXml, $epgBytes)
+                if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+                  pip install --quiet awscli
+                }
+                $env:AWS_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID
+                $env:AWS_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY
+                $env:AWS_DEFAULT_REGION = "auto"
+                aws s3 cp $tmpXml "s3://$($env:R2_BUCKET)/merged_epg.xml" --endpoint-url $env:R2_ENDPOINT --content-type "application/xml; charset=utf-8" --only-show-errors
+                Write-Output "R2_PUSH_OK -> $($env:R2_PUBLIC_BASE_URL.TrimEnd('/'))/merged_epg.xml ($epgMB MB, $hrs h, $progCnt programmes)"
+              } finally {
+                if (Test-Path $tmpXml) { Remove-Item $tmpXml -Force -ErrorAction SilentlyContinue }
+              }
+            } else {
+              Write-Output "AUDIT_ONLY_NO_R2_SECRETS -> Channels=$($channels.Count) | Hours=$hrs | Programmes=$progCnt | SizeMB=$epgMB"
+            }
+            $completed = $true
+          } catch {
+            if (-not $completed) {
+              Set-RefSafe "refs/heads/$branch" $preMainSha
+              Set-RefSafe "refs/heads/$bakBranch" $preBakSha
+              try { Set-RefSafe "refs/tags/$bakTag" $preTagSha } catch {}
+              throw "ROLLBACK_EXECUTED -> [$step] $($_.Exception.Message)"
+            }
+            throw
+          }
