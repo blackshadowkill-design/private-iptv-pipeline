@@ -20,12 +20,25 @@ $MasterBackupBranch = "backup/master-20261209-final"
 $MasterBackupTag    = "v2026.12.09-master-final"
 $FallbackShaPrefix  = "503ad9c"
 
-$R2Endpoint      = ([string]$env:R2_ENDPOINT).Trim().TrimEnd('/')
-$R2Bucket        = ([string]$env:R2_BUCKET).Trim()
-$R2AccessKey     = ([string]$env:R2_ACCESS_KEY_ID).Trim()
-$R2SecretKey     = ([string]$env:R2_SECRET_ACCESS_KEY).Trim()
-$R2PublicBaseUrl = ([string]$env:R2_PUBLIC_BASE_URL).Trim().TrimEnd('/')
-$GitHubToken     = ([string]$env:GITHUB_TOKEN).Trim()
+function Clean-SecretText([string]$Val) {
+  if ([string]::IsNullOrWhiteSpace($Val)) { return "" }
+  ([regex]::Replace($Val, '[\x00-\x1F\x7F\s]+', '')).Trim()
+}
+
+function Normalize-HttpsBaseUrl([string]$RawUrl) {
+  $c = (Clean-SecretText $RawUrl).TrimEnd('/')
+  if ([string]::IsNullOrWhiteSpace($c)) { return "" }
+  if ($c -notmatch '^https?://') { $c = "https://" + $c }
+  if ($c -like "http://*") { $c = "https://" + $c.Substring(7) }
+  $c.TrimEnd('/')
+}
+
+$R2Endpoint      = Normalize-HttpsBaseUrl $env:R2_ENDPOINT
+$R2Bucket        = Clean-SecretText $env:R2_BUCKET
+$R2AccessKey     = Clean-SecretText $env:R2_ACCESS_KEY_ID
+$R2SecretKey     = Clean-SecretText $env:R2_SECRET_ACCESS_KEY
+$R2PublicBaseUrl = Normalize-HttpsBaseUrl $env:R2_PUBLIC_BASE_URL
+$GitHubToken     = Clean-SecretText $env:GITHUB_TOKEN
 
 $Sw         = [System.Diagnostics.Stopwatch]::StartNew()
 $Utf8NoBom  = New-Object System.Text.UTF8Encoding($false)
@@ -33,7 +46,17 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.0"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.1"
+}
+
+function Get-SgtNow {
+  foreach ($tzId in @("Asia/Singapore", "Singapore Standard Time")) {
+    try {
+      $tz = [TimeZoneInfo]::FindSystemTimeZoneById($tzId)
+      return [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $tz)
+    } catch {}
+  }
+  [DateTime]::UtcNow.AddHours(8)
 }
 
 function Get-Sha256Hex([byte[]]$Bytes) {
@@ -54,7 +77,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   $dateStamp = $now.ToString("yyyyMMdd")
   $region = "auto"; $service = "s3"
   $payloadHash = Get-Sha256Hex -Bytes $Bytes
-  $canonUri = "/" + ($uri.AbsolutePath.TrimStart('/') -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join "/"
+  $canonUri = "/" + (($uri.AbsolutePath.TrimStart('/') -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join "/")
   if (-not $canonUri.StartsWith("/")) { $canonUri = "/" + $canonUri }
   $canonHeaders = "host:$($uri.Host)`nx-amz-content-sha256:$payloadHash`nx-amz-date:$amzDate`n"
   $signedHeaders = "host;x-amz-content-sha256;x-amz-date"
@@ -102,9 +125,9 @@ $step = "init"; $preM = ""; $preBk = ""; $preTg = ""; $pushed = $false
 try {
   $step = "audit_env_and_caps"
   if (-not $GitHubToken) { throw "Missing GITHUB_TOKEN." }
-  if (-not $R2Endpoint -or ($R2Endpoint -notlike "https://*")) { throw "Invalid R2_ENDPOINT." }
+  if (-not $R2Endpoint -or ($R2Endpoint -notlike "https://*.*")) { throw "Invalid R2_ENDPOINT: '$R2Endpoint'." }
   if (-not $R2Bucket -or -not $R2AccessKey -or -not $R2SecretKey) { throw "Missing R2 bucket or API keys." }
-  if (-not $R2PublicBaseUrl -or ($R2PublicBaseUrl -notlike "https://*")) { throw "Invalid R2_PUBLIC_BASE_URL." }
+  if (-not $R2PublicBaseUrl -or ($R2PublicBaseUrl -notlike "https://*.*")) { throw "Invalid R2_PUBLIC_BASE_URL: '$R2PublicBaseUrl'." }
   if ($TargetHours -lt 1 -or $TargetHours -gt 72) { throw "TargetHours must be between 1 and 72." }
   if ($Sw.Elapsed.TotalSeconds -gt $MaxGitHubRuntimeSec) { throw "GitHub runtime cap exceeded." }
 
@@ -142,7 +165,7 @@ try {
     $eNm = [System.Security.SecurityElement]::Escape($names[$i])
     [void]$sb.AppendLine("  <channel id=`"$eId`"><display-name lang=`"en`">$eNm</display-name></channel>")
   }
-  $sgt = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, [TimeZoneInfo]::FindSystemTimeZoneById("Singapore Standard Time"))
+  $sgt = Get-SgtNow
   $slots = [Math]::Max(1, [int]($TargetHours))
   for ($i = 0; $i -lt $ids.Count; $i++) {
     $eId = [System.Security.SecurityElement]::Escape($ids[$i])
