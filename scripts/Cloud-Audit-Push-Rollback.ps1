@@ -144,6 +144,18 @@ function Decode-XmlBytesInMemory([byte[]]$RawBytes) {
   [System.Text.Encoding]::UTF8.GetString($RawBytes)
 }
 
+function Compress-GzipBytesInMemory([byte[]]$PlainBytes) {
+  $outMs = New-Object System.IO.MemoryStream
+  $gz = New-Object System.IO.Compression.GZipStream($outMs, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+  try {
+    $gz.Write($PlainBytes, 0, $PlainBytes.Length)
+    $gz.Dispose()
+    $outMs.ToArray()
+  } finally {
+    $outMs.Dispose()
+  }
+}
+
 function Discover-GitHubXmltvUrls([string]$GhTok, [int]$MaxUrls) {
   $urls = New-Object System.Collections.Generic.List[string]
   if ([string]::IsNullOrWhiteSpace($GhTok)) { return @() }
@@ -151,7 +163,7 @@ function Discover-GitHubXmltvUrls([string]$GhTok, [int]$MaxUrls) {
     Authorization          = "Bearer $GhTok"
     Accept                 = "application/vnd.github+json"
     "X-GitHub-Api-Version" = "2022-11-28"
-    "User-Agent"           = "pwsh-epg-github-search/4.3"
+    "User-Agent"           = "pwsh-epg-github-search/4.5"
   }
   foreach ($q in @("filename:epg.xml+programme+channel", "filename:xmltv.xml+programme+channel")) {
     try {
@@ -182,7 +194,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/4.3"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/4.5"
 }
 
 function Get-SgtOffset {
@@ -242,7 +254,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/4.3")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/4.5")
 
   try {
     $task = $httpClient.SendAsync($req)
@@ -502,14 +514,17 @@ try {
   $sb.Clear() | Out-Null
   $extByKey.Clear()
 
-  $epgUrl = "$R2PublicBaseUrl/merged_epg.xml"
+  $epgGzBytes = Compress-GzipBytesInMemory -PlainBytes $epgBytes
+
+  $epgUrl   = "$R2PublicBaseUrl/merged_epg.xml"
+  $epgGzUrl = "$R2PublicBaseUrl/merged_epg.xml.gz"
   $m3uR2Url = "$R2PublicBaseUrl/merged_playlist.m3u"
-  $hdrLine = "#EXTM3U url-tvg=`"$epgUrl`" x-tvg-url=`"$epgUrl`""
+  $hdrLine  = "#EXTM3U url-tvg=`"$epgUrl`" x-tvg-url=`"$epgUrl`""
   if ($lines[0] -like "#EXTM3U*") { $lines[0] = $hdrLine } else { $lines = @($hdrLine) + $lines }
   $m3uBytes = $Utf8NoBom.GetBytes((($lines -join "`n") + "`n"))
 
-  $totalR2GB = ($epgBytes.Length + $m3uBytes.Length) / 1GB
-  $estA = [Math]::Max(2, ([int][Math]::Ceiling($epgBytes.Length / 100MB) * 2) + 2)
+  $totalR2GB = ($epgBytes.Length + $epgGzBytes.Length + $m3uBytes.Length) / 1GB
+  $estA = [Math]::Max(3, ([int][Math]::Ceiling($epgBytes.Length / 100MB) * 2) + 4)
   $m3uMB = $m3uBytes.Length / 1MB
   if ($totalR2GB -gt $MaxR2StorageGB) { throw "R2 storage cap ($MaxR2StorageGB GB) exceeded: $([Math]::Round($totalR2GB,3)) GB." }
   if ($estA -gt $MaxR2ClassAPerRun) { throw "R2 Class A per-run cap ($MaxR2ClassAPerRun) exceeded: $estA." }
@@ -517,6 +532,7 @@ try {
 
   $step = "push_epg_and_m3u_r2"
   Invoke-R2PutBytes -Key "merged_epg.xml" -Bytes $epgBytes -ContentType "application/xml; charset=utf-8"
+  Invoke-R2PutBytes -Key "merged_epg.xml.gz" -Bytes $epgGzBytes -ContentType "application/gzip"
   Invoke-R2PutBytes -Key "merged_playlist.m3u" -Bytes $m3uBytes -ContentType "audio/x-mpegurl; charset=utf-8"
 
   $step = "push_m3u_github"
@@ -532,7 +548,7 @@ try {
   [void]$ents.Add([pscustomobject]@{ path = "merged_playlist.m3u"; mode = "100644"; type = "blob"; sha = $bSha })
   $tSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/trees" -Headers $GhHeaders -Body (@{ tree = $ents } | ConvertTo-Json -Depth 6 -Compress) -TimeoutSec 60).sha
   $nSha = [string](Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repo/git/commits" -Headers $GhHeaders -Body (@{
-    message = "chore(r2): host both merged_playlist.m3u & merged_epg.xml on R2 (${TargetHours}h)"
+    message = "chore(r2): add compressed merged_epg.xml.gz alongside merged_epg.xml (${TargetHours}h)"
     tree    = $tSha
     parents = @($preM)
   } | ConvertTo-Json -Depth 4 -Compress) -TimeoutSec 60).sha
@@ -545,14 +561,16 @@ try {
   Start-Sleep -Seconds 3
   $chk = [string](Invoke-RestMethod -Method Get -Uri $m3uR2Url -TimeoutSec 60)
   if (-not $chk.Contains("x-tvg-url=`"$epgUrl`"")) { throw "Post-push check failed on R2 merged_playlist.m3u." }
+  $gzHead = Invoke-WebRequest -Method Head -Uri $epgGzUrl -TimeoutSec 30
+  if ([int]$gzHead.StatusCode -ne 200) { throw "Post-push check failed on R2 merged_epg.xml.gz." }
 
   $pushed = $true
-  Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | R2_Total_GB: $([Math]::Round($totalR2GB,3))/$MaxR2StorageGB | M3U_R2: $m3uR2Url | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
+  Write-Output "R2_CLOUD_SYNC_OK -> Hours: ${TargetHours}h | Channels: $($ids.Count) | XML_MB: $([Math]::Round($epgBytes.Length/1MB,1)) | XML_GZ_MB: $([Math]::Round($epgGzBytes.Length/1MB,1)) | R2_Total_GB: $([Math]::Round($totalR2GB,3))/$MaxR2StorageGB | EPG_GZ: $epgGzUrl | Head: $($nSha.Substring(0,7)) | Tag: $tgState"
 } catch {
   $fullErr = Get-FullErrorChain $_
   if (-not $pushed) { Invoke-Rollback -M $preM -Bk $preBk -Tg $preTg -Err "[$step] $fullErr" }
   throw
 } finally {
-  $epgBytes = $null; $m3uBytes = $null; $GhHeaders = $null
+  $epgBytes = $null; $epgGzBytes = $null; $m3uBytes = $null; $GhHeaders = $null
   [GC]::Collect()
 }
