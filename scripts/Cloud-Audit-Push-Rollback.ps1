@@ -19,15 +19,33 @@ $Branch             = "main"
 $MasterBackupBranch = "backup/master-20261209-final"
 $MasterBackupTag    = "v2026.12.09-master-final"
 $FallbackShaPrefix  = "503ad9c"
+$DefaultEndpoint    = "https://d27aade677793b4f11a3974afcebde33.r2.cloudflarestorage.com"
+$DefaultBucket      = "iptv-epg-bucket"
+$DefaultPublicUrl   = "https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev"
 
 function Clean-SecretText([string]$Val) {
   if ([string]::IsNullOrWhiteSpace($Val)) { return "" }
   ([regex]::Replace($Val, '[\x00-\x1F\x7F\s]+', '')).Trim()
 }
 
-function Normalize-HttpsBaseUrl([string]$RawUrl) {
-  $c = (Clean-SecretText $RawUrl).TrimEnd('/')
-  if ([string]::IsNullOrWhiteSpace($c)) { return "" }
+function Normalize-R2Endpoint([string]$RawUrl, [string]$FallbackUrl, [string]$BucketName) {
+  $c = Clean-SecretText $RawUrl
+  if ([string]::IsNullOrWhiteSpace($c)) { $c = $FallbackUrl }
+  if ($c -notmatch '^https?://') { $c = "https://" + $c }
+  if ($c -like "http://*") { $c = "https://" + $c.Substring(7) }
+  $c = $c.TrimEnd('/')
+  if (-not [string]::IsNullOrWhiteSpace($BucketName)) {
+    $suffix = "/" + $BucketName.Trim('/')
+    if ($c.EndsWith($suffix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $c = $c.Substring(0, $c.Length - $suffix.Length).TrimEnd('/')
+    }
+  }
+  $c
+}
+
+function Normalize-HttpsBaseUrl([string]$RawUrl, [string]$FallbackUrl) {
+  $c = Clean-SecretText $RawUrl
+  if ([string]::IsNullOrWhiteSpace($c)) { $c = $FallbackUrl }
   if ($c -notmatch '^https?://') { $c = "https://" + $c }
   if ($c -like "http://*") { $c = "https://" + $c.Substring(7) }
   $c.TrimEnd('/')
@@ -48,11 +66,12 @@ function Get-FullErrorChain([System.Management.Automation.ErrorRecord]$ErrRec) {
   ($msgs -join " -> ")
 }
 
-$R2Endpoint      = Normalize-HttpsBaseUrl $env:R2_ENDPOINT
 $R2Bucket        = Clean-SecretText $env:R2_BUCKET
+if ([string]::IsNullOrWhiteSpace($R2Bucket)) { $R2Bucket = $DefaultBucket }
+$R2Endpoint      = Normalize-R2Endpoint -RawUrl $env:R2_ENDPOINT -FallbackUrl $DefaultEndpoint -BucketName $R2Bucket
+$R2PublicBaseUrl = Normalize-HttpsBaseUrl -RawUrl $env:R2_PUBLIC_BASE_URL -FallbackUrl $DefaultPublicUrl
 $R2AccessKey     = Clean-SecretText $env:R2_ACCESS_KEY_ID
 $R2SecretKey     = Clean-SecretText $env:R2_SECRET_ACCESS_KEY
-$R2PublicBaseUrl = Normalize-HttpsBaseUrl $env:R2_PUBLIC_BASE_URL
 $GitHubToken     = Clean-SecretText $env:GITHUB_TOKEN
 
 $Sw         = [System.Diagnostics.Stopwatch]::StartNew()
@@ -61,7 +80,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.3"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.5"
 }
 
 function Get-SgtNow {
@@ -110,6 +129,7 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   $authHeader = "AWS4-HMAC-SHA256 Credential=$R2AccessKey/$scope, SignedHeaders=$signedHeaders, Signature=$sig"
 
   $handler = New-Object System.Net.Http.SocketsHttpHandler
+  $handler.SslOptions.TargetHost = $uri.Host
   $handler.SslOptions.EnabledSslProtocols = [System.Security.Authentication.SslProtocols]::Tls12 -bor [System.Security.Authentication.SslProtocols]::Tls13
   $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::None
 
@@ -122,10 +142,12 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
   [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
-  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-socketshandler/1.3")
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-sni/1.5")
 
   try {
-    $resp = $httpClient.SendAsync($req).GetAwaiter().GetResult()
+    $task = $httpClient.SendAsync($req)
+    while (-not $task.IsCompleted) { Start-Sleep -Milliseconds 250 }
+    $resp = $task.GetAwaiter().GetResult()
     try {
       if (-not $resp.IsSuccessStatusCode) {
         $errBody = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
