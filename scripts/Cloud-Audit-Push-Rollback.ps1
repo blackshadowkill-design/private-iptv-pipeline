@@ -46,7 +46,7 @@ $GhHeaders  = @{
   Authorization          = "Bearer $GitHubToken"
   Accept                 = "application/vnd.github+json"
   "X-GitHub-Api-Version" = "2022-11-28"
-  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.1"
+  "User-Agent"           = "pwsh-r2-epg-cloud-sync/1.2"
 }
 
 function Get-SgtNow {
@@ -89,14 +89,34 @@ function Invoke-R2PutBytes([string]$Key, [byte[]]$Bytes, [string]$ContentType) {
   $kSvc  = Get-HmacSha256 -KeyBytes $kReg -Data $service
   $kSign = Get-HmacSha256 -KeyBytes $kSvc -Data "aws4_request"
   $sig   = ((Get-HmacSha256 -KeyBytes $kSign -Data $strToSign) | ForEach-Object { $_.ToString("x2") }) -join ""
-  $hdrs  = @{
-    Authorization          = "AWS4-HMAC-SHA256 Credential=$R2AccessKey/$scope, SignedHeaders=$signedHeaders, Signature=$sig"
-    "x-amz-date"           = $amzDate
-    "x-amz-content-sha256" = $payloadHash
-    "Content-Type"         = $ContentType
+  $authHeader = "AWS4-HMAC-SHA256 Credential=$R2AccessKey/$scope, SignedHeaders=$signedHeaders, Signature=$sig"
+
+  $httpClient = New-Object System.Net.Http.HttpClient
+  $httpClient.Timeout = [TimeSpan]::FromSeconds(240)
+  $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Put, $uri)
+  $content = New-Object System.Net.Http.ByteArrayContent(,$Bytes)
+  $content.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse($ContentType)
+  $req.Content = $content
+  [void]$req.Headers.TryAddWithoutValidation("Authorization", $authHeader)
+  [void]$req.Headers.TryAddWithoutValidation("x-amz-date", $amzDate)
+  [void]$req.Headers.TryAddWithoutValidation("x-amz-content-sha256", $payloadHash)
+  [void]$req.Headers.TryAddWithoutValidation("User-Agent", "pwsh-r2-httpclient/1.2")
+
+  try {
+    $resp = $httpClient.SendAsync($req).GetAwaiter().GetResult()
+    try {
+      if (-not $resp.IsSuccessStatusCode) {
+        $errBody = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        throw "R2 PUT failed ($([int]$resp.StatusCode) $($resp.ReasonPhrase)): $errBody"
+      }
+    } finally {
+      $resp.Dispose()
+    }
+  } finally {
+    $req.Dispose()
+    $content.Dispose()
+    $httpClient.Dispose()
   }
-  $ms = New-Object System.IO.MemoryStream(,$Bytes)
-  try { [void](Invoke-RestMethod -Method Put -Uri $uri.AbsoluteUri -Headers $hdrs -InputStream $ms -TimeoutSec 180) } finally { $ms.Dispose() }
 }
 
 function Set-Branch([string]$B, [string]$S) {
