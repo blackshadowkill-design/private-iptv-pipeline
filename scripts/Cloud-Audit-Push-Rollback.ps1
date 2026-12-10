@@ -533,7 +533,7 @@ try {
   $step = "push_epg_and_m3u_r2"
   Invoke-R2PutBytes -Key "merged_epg.xml" -Bytes $epgBytes -ContentType "application/xml; charset=utf-8"
   Invoke-R2PutBytes -Key "merged_epg.xml.gz" -Bytes $epgGzBytes -ContentType "application/gzip"
-  Invoke-R2PutBytes -Key "merged_playlist.m3u" -Bytes $m3uBytes -ContentType "audio/x-mpegurl; charset=utf-8"
+  Invoke-R2PutBytes -Key "merged_playlist.m3u" -Bytes $m3uBytes -ContentType "text/plain; charset=utf-8"
 
   $step = "push_m3u_github"
   $cObj = Invoke-RestMethod -Method Get -Uri "https://api.github.com/repos/$Repo/git/commits/$preM" -Headers $GhHeaders -TimeoutSec 30
