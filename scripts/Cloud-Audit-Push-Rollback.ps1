@@ -452,8 +452,8 @@ try {
 
     $kId = Normalize-Key $rawId; $kNm = Normalize-Key $rawNm
     $progList = $null
-    if ($kNm -and $extByKey.ContainsKey($kNm)) { $progList = $extByKey[$kNm] }
-    elseif ($kId -and $extByKey.ContainsKey($kId)) { $progList = $extByKey[$kId] }
+        if ($kId -and $extByKey.ContainsKey($kId)) { $progList = $extByKey[$kId] }
+    elseif ($kNm -and $kNm.Length -ge 4 -and $extByKey.ContainsKey($kNm)) { $progList = $extByKey[$kNm] }
 
     $cursor = $nowSgt
     $endLimit = $nowSgt.AddHours($slots)
@@ -465,7 +465,7 @@ try {
       foreach ($pr in $sortedProg) {
         if ($cursor -ge $endLimit) { break }
         $st = if ($pr.StartSgt -gt $cursor) { $pr.StartSgt } else { $cursor }
-        $sp = if ($pr.StopSgt -gt $st) { $pr.StopSgt } else { $st.AddMinutes(60) }
+        $sp = if ($pr.StopSgt -gt $st) { $pr.StopSgt } else { $st.AddMinutes(30) }
         if ($sp -gt $endLimit) { $sp = $endLimit }
         if ($sp -le $st) { continue }
 
