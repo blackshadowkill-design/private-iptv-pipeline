@@ -487,7 +487,7 @@ try {
       }
     }
 
-    while ($cursor -lt $endLimit) {
+    while ($false -and $cursor -lt $endLimit) {
       $stepMin = Get-SlotMinutesForChannel -ChannelName $rawNm -GroupTitle $rawGp
       $nextStop = $cursor.AddMinutes($stepMin)
       if ($nextStop -gt $endLimit) { $nextStop = $endLimit }
