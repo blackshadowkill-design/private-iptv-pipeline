@@ -345,7 +345,18 @@ try {
     if (-not $allUrls.Contains($gu)) { [void]$allUrls.Add($gu) }
   }
 
-  $extByKey = @{}
+  $wantedKeys = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($wid in $ids) {
+  $wkId = Normalize-Key $wid
+  if ($wkId) { [void]$wantedKeys.Add($wkId) }
+}
+foreach ($wnm in $names) {
+  $wkNm = Normalize-Key $wnm
+  if ($wkNm -and $wkNm.Length -ge 4) { [void]$wantedKeys.Add($wkNm) }
+}
+
+$extByKey = @{}
+$iconByKey = @{}
   $loadedSources = 0
   $dlClient = New-Object System.Net.Http.HttpClient
   $dlClient.Timeout = [TimeSpan]::FromSeconds(20)
@@ -365,6 +376,18 @@ try {
           $dnM = [regex]::Match($cm.Groups[2].Value, '<display-name[^>]*>([^<]+)</display-name>')
           if ($dnM.Success -and -not [string]::IsNullOrWhiteSpace($cid)) {
             $chNameById[$cid] = [System.Net.WebUtility]::HtmlDecode($dnM.Groups[1].Value.Trim())
+        }
+        $icM = [regex]::Match($cm.Groups[2].Value, '<icon\b[^>]*\bsrc="([^"]+)"')
+        if ($icM.Success -and -not [string]::IsNullOrWhiteSpace($cid)) {
+          $icUrl = [System.Net.WebUtility]::HtmlDecode($icM.Groups[1].Value.Trim()) -replace '^http://', 'https://'
+          if ($icUrl -match '^https://') {
+            $ik1 = Normalize-Key $cid
+            if ($ik1 -and (-not $iconByKey.ContainsKey($ik1))) { $iconByKey[$ik1] = $icUrl }
+            if ($chNameById.ContainsKey($cid)) {
+              $ik2 = Normalize-Key $chNameById[$cid]
+              if ($ik2 -and $ik2.Length -ge 4 -and (-not $iconByKey.ContainsKey($ik2))) { $iconByKey[$ik2] = $icUrl }
+            }
+          }
           }
         }
 
@@ -421,6 +444,7 @@ try {
           }
 
           foreach ($k in $keys) {
+  if ($wantedKeys.Count -gt 0 -and (-not $wantedKeys.Contains($k))) { continue }
             if (-not $extByKey.ContainsKey($k)) { $extByKey[$k] = New-Object System.Collections.Generic.List[psobject] }
             if ($extByKey[$k].Count -lt 240) { [void]$extByKey[$k].Add($item); $srcAdded++ }
           }
@@ -439,15 +463,30 @@ try {
   [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
   [void]$sb.AppendLine('<tv generator-info-name="Cloudflare-R2-Full-72h-EPG">')
 
+  $resolvedLogoByKey = @{}
   for ($i = 0; $i -lt $ids.Count; $i++) {
     $eId = [System.Security.SecurityElement]::Escape($ids[$i])
     $eNm = [System.Security.SecurityElement]::Escape($names[$i])
-    [void]$sb.AppendLine("  <channel id=`"$eId`"><display-name lang=`"en`">$eNm</display-name></channel>")
+    $lkId = Normalize-Key $ids[$i]
+  $lkNm = Normalize-Key $names[$i]
+  $logoUrl = $null
+  if ($lkId -and $iconByKey.ContainsKey($lkId)) { $logoUrl = $iconByKey[$lkId] }
+  elseif ($lkNm -and $lkNm.Length -ge 4 -and $iconByKey.ContainsKey($lkNm)) { $logoUrl = $iconByKey[$lkNm] }
+  if (-not $logoUrl) {
+    $encName = [Uri]::EscapeDataString(($names[$i] -replace '\s*\([^)]*\)', '').Trim())
+    if ([string]::IsNullOrWhiteSpace($encName)) { $encName = "TV" }
+    $logoUrl = "https://ui-avatars.com/api/?name=$encName&size=512&background=0F172A&color=F8FAFC&bold=true&format=png"
+  }
+  if ($lkId) { $resolvedLogoByKey[$lkId] = $logoUrl }
+  if ($lkNm) { $resolvedLogoByKey[$lkNm] = $logoUrl }
+  $eIcon = [System.Security.SecurityElement]::Escape($logoUrl)
+  [void]$sb.AppendLine("  <channel id=`"$eId`"><display-name lang=`"en`">$eNm</display-name><icon src=`"$eIcon`"/></channel>")
   }
 
   $slots = [Math]::Max(1, [int]$TargetHours)
   $liveMatchedChannels = 0
 
+  $resolvedLogoByKey = @{}
   for ($i = 0; $i -lt $ids.Count; $i++) {
     $rawId = $ids[$i]; $rawNm = $names[$i]; $rawGp = $groups[$i]
     $eId = [System.Security.SecurityElement]::Escape($rawId)
@@ -524,7 +563,39 @@ try {
   $epgGzUrl = "$R2PublicBaseUrl/merged_epg.xml.gz"
   $m3uR2Url = "$R2PublicBaseUrl/merged_playlist.m3u"
   $hdrLine  = "#EXTM3U url-tvg=`"$epgUrl`" x-tvg-url=`"$epgUrl`""
-  if ($lines[0] -like "#EXTM3U*") { $lines[0] = $hdrLine } else { $lines = @($hdrLine) + $lines }
+  for ($li = 0; $li -lt $lines.Count; $li++) {
+  $mLine = $lines[$li]
+  if ($mLine -like "#EXTINF:*") {
+    $idM  = [regex]::Match($mLine, '\btvg-id="([^"]*)"')
+    $lgM  = [regex]::Match($mLine, '\btvg-logo="([^"]*)"')
+    $nmM  = [regex]::Match($mLine, ',(.*)$')
+    $mId  = if ($idM.Success) { $idM.Groups[1].Value.Trim() } else { "" }
+    $mNm  = if ($nmM.Success) { $nmM.Groups[1].Value.Trim() } else { "" }
+    $curLg = if ($lgM.Success) { $lgM.Groups[1].Value.Trim() } else { "" }
+    $mkId = Normalize-Key $mId
+    $mkNm = Normalize-Key $mNm
+    $bestLogo = $null
+    if ($mkId -and $iconByKey.ContainsKey($mkId)) { $bestLogo = $iconByKey[$mkId] }
+    elseif ($mkNm -and $mkNm.Length -ge 4 -and $iconByKey.ContainsKey($mkNm)) { $bestLogo = $iconByKey[$mkNm] }
+    if (-not $bestLogo) {
+      if ($curLg -match '^https?://') {
+        $bestLogo = ($curLg -replace '^http://', 'https://')
+      } elseif ($mkId -and $resolvedLogoByKey.ContainsKey($mkId)) {
+        $bestLogo = $resolvedLogoByKey[$mkId]
+      } elseif ($mkNm -and $resolvedLogoByKey.ContainsKey($mkNm)) {
+        $bestLogo = $resolvedLogoByKey[$mkNm]
+      }
+    }
+    if ($bestLogo) {
+      if ($lgM.Success) {
+        $lines[$li] = [regex]::Replace($mLine, '\btvg-logo="[^"]*"', "tvg-logo=`"$bestLogo`"")
+      } else {
+        $lines[$li] = [regex]::Replace($mLine, '^(#EXTINF:[^\s,]+)', "`$1 tvg-logo=`"$bestLogo`"")
+      }
+    }
+  }
+}
+if ($lines[0] -like "#EXTM3U*") { $lines[0] = $hdrLine } else { $lines = @($hdrLine) + $lines }
   $m3uBytes = $Utf8NoBom.GetBytes((($lines -join "`n") + "`n"))
 
   $totalR2GB = ($epgBytes.Length + $epgGzBytes.Length + $m3uBytes.Length) / 1GB
