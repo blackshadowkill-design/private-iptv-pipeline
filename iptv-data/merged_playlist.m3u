@@ -1,4 +1,4 @@
-#EXTM3U url-tvg="https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/iptv-data/merged_epg.xml" x-tvg-url="https://raw.githubusercontent.com/blackshadowkill-design/private-iptv-pipeline/iptv-data/merged_epg.xml"
+#EXTM3U url-tvg="https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev/merged_epg.xml.gz"" x-tvg-url="https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev/merged_epg.xml.gz""
 #EXTINF: tvg-name="c6mtat5hkqztmfru.xjizly8ktgecsc2z2bdzuhybrvfrrfyzsmcqx.qf8gjed4ka2at"-1 tvg-id="c6mtat5hkqztmfru.xjizly8ktgecsc2z2bdzuhybrvfrrfyzsmcqx.qf8gjed4ka2at" tvg-name-ta="ஜெயம் டிவி (கரூர்)" tvg-logo="https://play-lh.googleusercontent.com/c6mTAt5hkqZtmfRu_xJiZLY8kTGEcSC2Z2bDZuhYbRvfRrFYZsMCQX_qF8GJEd4KA2At" tvg-region="Karur" group-title="PLC",Jayam TV Karur
 https://view.rcserver.in/tmp_hls10/jayamtvkarur/index.m3u8?origin=github.com/amazeyourself
 #EXTINF:-1 tvg-id="lg" tvg-name="lg" tvg-logo="https://astatv.karaa.web.id/api/lg?t=iZ8JmGewiUYd3q9JMHs0vWWEiXHRT9l1DrqWMeGw7F2fgbnrQf3NL0k_7wPZ8bPzYRtb0pYACaEYZW4EzMWYPllmcLn2WDy2T7P2Eu3ekf5jjR4z3wO6y11JvhHFs8X1YuvvelLyGLuUHdaI_9c" group-title="Entertainment",Pluto TV History
