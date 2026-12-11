@@ -392,6 +392,7 @@ try {
           $ttlM = [regex]::Match($body, '<title[^>]*>([^<]+)</title>')
           if (-not $ttlM.Success) { continue }
           $ttl = [System.Net.WebUtility]::HtmlDecode($ttlM.Groups[1].Value.Trim())
+    if ($ttl -match '(?i)jadwal\s+belum\s+tersedia') { continue }
           if ([string]::IsNullOrWhiteSpace($ttl)) { continue }
 
           $subM = [regex]::Match($body, '<sub-title[^>]*>([^<]+)</sub-title>')
