@@ -82,7 +82,8 @@ function Get-FullErrorChain([System.Management.Automation.ErrorRecord]$ErrRec) {
 
 function Normalize-Key([string]$Raw) {
   if ([string]::IsNullOrWhiteSpace($Raw)) { return "" }
-  $s = [regex]::Replace($Raw.ToLowerInvariant(), '\([^)]*\)|\[[^\]]*\]', '')
+  $s = [regex]::Replace($Raw.ToLowerInvariant(), '^\s*\d+[\.\)\-:\s]+', '')
+  $s = [regex]::Replace($s, '\([^\)]*\)|\[[^\]]*\]', '')
   $s = [regex]::Replace($s, '\b(1080p|720p|576p|480p|360p|576i|1080i|hd|fhd|uhd|4k|aac|hevc|h264|h265|iptv|ott)\b', '')
   ([regex]::Replace($s, '[^a-z0-9]+', '')).Trim()
 }
