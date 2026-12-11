@@ -30,6 +30,7 @@ jobs:
       SMTP_USER: ${{ secrets.SMTP_USER }}
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       EMAIL_WEBHOOK_URL: ${{ secrets.EMAIL_WEBHOOK_URL }}
+      FINAL_REPLACE_MODE: "true"
       TARGET_HOURS: "72"
       MAX_RUNTIME_SEC: "1680"
       MAX_R2_BYTES: "9663676416"
@@ -44,7 +45,7 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
-          & ./scripts/Cloud-Audit-Push-Rollback.ps1 -RunMode CloudSync
+          & ./scripts/Cloud-Audit-Push-Rollback.ps1 -RunMode CloudSync -FinalReplace
 
       - name: Send Email Alert on Workflow Failure
         if: failure()
