@@ -1,4 +1,4 @@
-#EXTM3U url-tvg="https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev/merged_epg.xml.gz"" x-tvg-url="https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev/merged_epg.xml.gz""
+#EXTM3U url-tvg="https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev/merged_epg.xml" x-tvg-url="https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev/merged_epg.xml"
 #EXTINF:-1 tvg-id="zdiihdn" tvg-chno="1" tvg-name="7S Music (576p) (1080p HD AAC)" tvg-logo="https://i.imgur.com/zDiIhdN.png" group-title="Music - Music",1. 7S Music (576p) (1080p HD AAC)
 https://cdn.pishow.tv/ott/live/1257/master.m3u8
 #EXTINF:-1 tvg-id="kkltimm" tvg-chno="2" tvg-name="Aaryaa TV (1080p HD AAC)" tvg-logo="https://jiotvimages.cdn.jio.com/dare_images/images/aryatvtamil.png" group-title="Tamil IPTV - Music",2. Aaryaa TV (1080p HD AAC)
@@ -45649,6 +45649,7 @@ http://pro.reott8k.xyz:80/play/live.php?mac=00:1A:79:D3:F7:C9&stream=536215&exte
 http://pro.reott8k.xyz:80/play/live.php?mac=00:1A:79:D3:F7:C9&stream=536214&extension=ts&play_token=UyKn4vMZVZ
 #EXTINF:-1 tvg-id="netherlands-live-entertainment-nl-eurosport-2-lq" tvg-chno="22825" tvg-name="NL: EUROSPORT 2 LQ (1080p HD AAC)" tvg-logo="https://dummyimage.com/1024x1024/0f172a/38bdf8.png&text=NL%3A%20EUROSPORT%202%20LQ" group-title="Netherlands Live - Entertainment",22825. NL: EUROSPORT 2 LQ (1080p HD AAC)
 http://pro.reott8k.xyz:80/play/live.php?mac=00:1A:79:D3:F7:C9&stream=536213&extension=ts&play_token=oW8Ftjx6uH
+
 
 
 
