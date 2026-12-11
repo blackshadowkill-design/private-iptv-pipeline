@@ -4,12 +4,12 @@ param([int]$TargetHours = 72)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$MaxR2StorageGB      = 8
+$MaxR2StorageGB      = 8.5
 $MaxR2ClassAMonth    = 800000
 $MaxR2ClassBMonth    = 8000000
-$MaxR2ClassAPerRun   = 200
+$MaxR2ClassAPerRun   = 50
 $MaxGitHubBlobMB     = 45
-$MaxGitHubRuntimeSec = 600
+$MaxGitHubRuntimeSec = 240
 
 $Repo               = if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { "blackshadowkill-design/private-iptv-pipeline" }
 $Branch             = "main"
@@ -22,16 +22,19 @@ $DefaultPublicUrl   = "https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev"
 
 $SeedEpgUrls = @(
   "https://raw.githubusercontent.com/dhasap/dhanytv/main/epg.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_MY1.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_ID1.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_SG1.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_US1.xml",
-  "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml",
-  "https://iptv-org.github.io/epg/guides/sg.xml",
-  "https://iptv-org.github.io/epg/guides/in.xml",
-  "https://iptv-org.github.io/epg/guides/my.xml",
-  "https://iptv-org.github.io/epg/guides/id.xml"
+  "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_MY1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_ID1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_SG1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_US1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_US_LOCALS2.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_BR1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_RU1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_NL1.xml.gz",
+  "https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz"
 )
 
 function Clean-SecretText([string]$Val) {
@@ -338,7 +341,7 @@ try {
 
   $allUrls = New-Object System.Collections.Generic.List[string]
   foreach ($u in $SeedEpgUrls) { if (-not $allUrls.Contains($u)) { [void]$allUrls.Add($u) } }
-  foreach ($gu in (Discover-GitHubXmltvUrls -GhTok $GitHubToken -MaxUrls 12)) {
+  foreach ($gu in (Discover-GitHubXmltvUrls -GhTok $GitHubToken -MaxUrls 10)) {
     if (-not $allUrls.Contains($gu)) { [void]$allUrls.Add($gu) }
   }
 
