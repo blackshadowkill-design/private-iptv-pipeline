@@ -493,17 +493,17 @@ try {
       if ($nextStop -gt $endLimit) { $nextStop = $endLimit }
       if ($nextStop -le $cursor) { break }
 
-      $uniqueTitle = Get-UniqueProgramTitle -ChannelName $rawNm -GroupTitle $rawGp -Index $slotSeq -StepMin $stepMin -SlotStartSgt $cursor
+# DISABLED_SYNTHETIC_FILLER:       $uniqueTitle = Get-UniqueProgramTitle -ChannelName $rawNm -GroupTitle $rawGp -Index $slotSeq -StepMin $stepMin -SlotStartSgt $cursor
       while ($usedTitles.Contains($uniqueTitle)) {
         $slotSeq++
-        $uniqueTitle = Get-UniqueProgramTitle -ChannelName $rawNm -GroupTitle $rawGp -Index $slotSeq -StepMin $stepMin -SlotStartSgt $cursor
+# DISABLED_SYNTHETIC_FILLER:         $uniqueTitle = Get-UniqueProgramTitle -ChannelName $rawNm -GroupTitle $rawGp -Index $slotSeq -StepMin $stepMin -SlotStartSgt $cursor
       }
       [void]$usedTitles.Add($uniqueTitle)
 
-      $descTxt = "Full ${TargetHours}h SGT (+0800) schedule entry for $rawNm ($rawGp)."
+# DISABLED_SYNTHETIC_FILLER:       $descTxt = "Full ${TargetHours}h SGT (+0800) schedule entry for $rawNm ($rawGp)."
       $eTt = [System.Security.SecurityElement]::Escape($uniqueTitle)
       $eDs = [System.Security.SecurityElement]::Escape($descTxt)
-      [void]$sb.AppendLine("  <programme start=`"$($cursor.ToString('yyyyMMddHHmmss')) +0800`" stop=`"$($nextStop.ToString('yyyyMMddHHmmss')) +0800`" channel=`"$eId`"><title lang=`"en`">$eTt</title><desc lang=`"en`">$eDs</desc><category lang=`"en`">$eGp</category></programme>")
+# DISABLED_SYNTHETIC_FILLER:       [void]$sb.AppendLine("  <programme start=`"$($cursor.ToString('yyyyMMddHHmmss')) +0800`" stop=`"$($nextStop.ToString('yyyyMMddHHmmss')) +0800`" channel=`"$eId`"><title lang=`"en`">$eTt</title><desc lang=`"en`">$eDs</desc><category lang=`"en`">$eGp</category></programme>")
       $cursor = $nextStop
       $slotSeq++
     }
