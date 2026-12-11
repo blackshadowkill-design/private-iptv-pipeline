@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $targetHours   = if ($env:TARGET_HOURS) { [Math]::Max(24, [Math]::Min(72, [int]$env:TARGET_HOURS)) } else { 72 }
-$maxRuntimeSec = if ($env:MAX_RUNTIME_SEC) { [Math]::Max(60, [Math]::Min(660, [int]$env:MAX_RUNTIME_SEC)) } else { 600 }
+$maxRuntimeSec = if ($env:MAX_RUNTIME_SEC) { [Math]::Max(60, [Math]::Min(1680, [int]$env:MAX_RUNTIME_SEC)) } else { 1680 }
 $maxR2Bytes    = if ($env:MAX_R2_BYTES) { [Int64]$env:MAX_R2_BYTES } else { 9663676416 }
 $maxXmlFeeds   = if ($env:MAX_XML_FEEDS) { [Math]::Max(1, [Math]::Min(6, [int]$env:MAX_XML_FEEDS)) } else { 6 }
 $r2PublicBase  = if ($env:R2_PUBLIC_BASE_URL) { $env:R2_PUBLIC_BASE_URL.TrimEnd("/") } else { "https://pub-c1d62a5a7f694bbcbda73acbd19bf04c.r2.dev" }
@@ -214,7 +214,8 @@ try {
 
   $bestByChannel = @{}
   foreach ($item in $rawEntries) {
-    $dedupeKey = "$($item.Folder)|$($item.Key)"
+    $idPart = if (-not [string]::IsNullOrWhiteSpace($item.TvgId)) { $item.TvgId.ToLowerInvariant() } else { $item.Key }
+    $dedupeKey = "$($item.Folder)|$($item.Key)|$idPart"
     if (-not $bestByChannel.ContainsKey($dedupeKey) -or $item.Score -gt $bestByChannel[$dedupeKey].Score) {
       $bestByChannel[$dedupeKey] = $item
     }
@@ -374,8 +375,16 @@ try {
 
     $cursor = $nowSgt
     $epNum = 1
+    $idLookupKey = Normalize-Key -Raw $ch.TvgId
+    $matchedList = $null
     if ($extProgs.ContainsKey($ch.Key) -and $extProgs[$ch.Key].Count -gt 0) {
-      foreach ($pr in @($extProgs[$ch.Key] | Sort-Object StartSgt)) {
+      $matchedList = $extProgs[$ch.Key]
+    } elseif ($idLookupKey -and $extProgs.ContainsKey($idLookupKey) -and $extProgs[$idLookupKey].Count -gt 0) {
+      $matchedList = $extProgs[$idLookupKey]
+    }
+
+    if ($matchedList) {
+      foreach ($pr in @($matchedList | Sort-Object StartSgt)) {
         if ($cursor -ge $windowEnd) { break }
         $st = if ($pr.StartSgt -gt $cursor) { $pr.StartSgt } else { $cursor }
         $sp = if ($pr.StopSgt -gt $st) { $pr.StopSgt } else { $st.AddMinutes(60) }
